@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.camzu.app.data.Protocol
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -94,9 +95,15 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun CamzuScreen(cameraGranted: Boolean, onRequestPermission: () -> Unit) {
+    val context = LocalContext.current
     var host by remember { mutableStateOf("") }
-    var port by remember { mutableStateOf("52183") }
+    var port by remember { mutableStateOf(Protocol.DEFAULT_PORT.toString()) }
     var token by remember { mutableStateOf("") }
+    var streaming by remember { mutableStateOf(false) }
+
+    val parsedPort = port.toIntOrNull()
+    val parsedToken = remember(token) { parseHexToken(token) }
+    val canStream = cameraGranted && host.isNotBlank() && parsedPort != null && parsedToken != null
 
     Scaffold { padding ->
         Column(
@@ -132,10 +139,9 @@ private fun CamzuScreen(cameraGranted: Boolean, onRequestPermission: () -> Unit)
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Vista previa local", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "La transmisión H.264 se activará en el siguiente paso.",
-                        style = MaterialTheme.typography.bodySmall,
+                        if (streaming) "Transmitiendo al computador" else "Vista previa local",
+                        style = MaterialTheme.typography.titleMedium,
                     )
                     OutlinedTextField(
                         value = host,
@@ -160,11 +166,21 @@ private fun CamzuScreen(cameraGranted: Boolean, onRequestPermission: () -> Unit)
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Button(
-                        onClick = { /* Próximamente: encoder + TCP */ },
-                        enabled = false,
+                        onClick = {
+                            val bytes = parsedToken
+                            val portNumber = parsedPort
+                            if (streaming) {
+                                StreamService.stop(context)
+                                streaming = false
+                            } else if (bytes != null && portNumber != null) {
+                                StreamService.start(context, host.trim(), portNumber, bytes)
+                                streaming = true
+                            }
+                        },
+                        enabled = streaming || canStream,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Iniciar transmisión (próximamente)")
+                        Text(if (streaming) "Detener transmisión" else "Iniciar transmisión")
                     }
                 }
             }
@@ -219,4 +235,14 @@ private fun CameraPreview(modifier: Modifier = Modifier) {
             executor.shutdown()
         }
     }
+}
+
+private fun parseHexToken(text: String): ByteArray? {
+    if (text.length != Protocol.TOKEN_LEN * 2) return null
+    val result = ByteArray(Protocol.TOKEN_LEN)
+    for (index in result.indices) {
+        val byte = text.substring(index * 2, index * 2 + 2).toIntOrNull(16) ?: return null
+        result[index] = byte.toByte()
+    }
+    return result
 }

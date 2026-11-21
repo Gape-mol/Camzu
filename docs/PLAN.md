@@ -16,7 +16,8 @@ Objetivo: abrir la app Android, y ver tu cámara en una ventana del PC.
   - `docs/PROTOCOL.md` v0 cerrada: framing de 24 bytes, `Hello`/`HelloAck` con token de un solo uso, `VideoConfig`, `VideoFrame` (H.264 Annex-B), `Control::RequestKeyframe`, `Ping`/`Pong`, `Bye`; límites, timeouts, política de descarte y QR. Audio y control de cámara reservados para v1.
 - [x] Proyecto Android: permisos, CameraX, vista previa local (`@android`)
   - `android/`: Compose + CameraX (`Preview` + `ImageAnalysis` preparada), permisos y `StreamService` (esqueleto). `./gradlew assembleDebug` comprobado.
-- [ ] Android: codificar H.264 con MediaCodec y enviarlo por TCP (`@android`)
+- [x] Android: codificar H.264 con MediaCodec y enviarlo por TCP (`@android`)
+  - `StreamService` captura YUV_420_888 vía CameraX, codifica H.264 y envía `Hello`/`VideoConfig`/`VideoFrame` por TCP; hilo de control responde `Ping` y acepta `RequestKeyframe`. `assembleDebug` comprobado; prueba con teléfono pendiente.
 - [x] Core: servidor TCP que recibe y parsea paquetes (`@rust-core`)
   - `protocol.rs` (framing, validación, mensajes y tests), `server.rs` (handshake, token, Ping/Pong, Bye, huecos de seq).
 - [x] Core: decodificar H.264 a RGBA (`@rust-core`)
