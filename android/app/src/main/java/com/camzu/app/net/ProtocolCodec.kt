@@ -31,10 +31,17 @@ object ProtocolCodec {
         return out.array()
     }
 
-    fun hello(token: ByteArray, deviceName: String, seq: Int, timestampUs: Long): ByteArray {
+    fun hello(
+        token: ByteArray,
+        deviceName: String,
+        seq: Int,
+        timestampUs: Long,
+        authMethod: Int = 0,
+        sessionId: Int = 0,
+    ): ByteArray {
         val name = deviceName.toByteArray(Charsets.UTF_8).take(64).toByteArray()
         val payload = ByteBuffer.allocate(46 + name.size).order(ByteOrder.LITTLE_ENDIAN)
-        payload.put(0).put(0).put(token).putInt(0)
+        payload.put(authMethod.toByte()).put(0).put(token).putInt(sessionId)
         payload.put(0).put(0)
         payload.putInt(Protocol.CAP_CONTROL or Protocol.CAP_RESUME)
         payload.putShort(name.size.toShort()).put(name)
@@ -108,6 +115,17 @@ object ProtocolCodec {
     fun helloAckStatus(payload: ByteArray): Int? {
         if (payload.isEmpty()) return null
         return payload[0].toInt() and 0xFF
+    }
+
+    /** Devuelve (session_id, resume_token) del HelloAck. */
+    fun helloAckSession(payload: ByteArray): Pair<Int, ByteArray>? {
+        if (payload.size < 42) return null
+        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+        buffer.position(6)
+        val sessionId = buffer.int
+        val resume = ByteArray(32)
+        buffer.get(resume)
+        return sessionId to resume
     }
 
     fun pongFields(payload: ByteArray): Pair<Int, Long>? {

@@ -6,14 +6,63 @@ use std::{
 };
 
 use anyhow::Result;
-use camzu_core::{Frame, server::ServerEvent};
+use camzu_core::{
+    Frame,
+    server::{ServerEvent, ServerHandle},
+};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use tracing::debug;
 
 slint::include_modules!();
 
+pub struct UiContext {
+    pub host: String,
+    pub port: u16,
+    pub handle: ServerHandle,
+    pub auto_pair: bool,
+    pub rotate_token: bool,
+}
+
+fn generate_pairing(
+    ui: slint::Weak<App>,
+    handle: ServerHandle,
+    host: String,
+    port: u16,
+    rotate: bool,
+) {
+    let result = slint::spawn_local(async move {
+        let token = if rotate {
+            handle.rotate_token().await
+        } else {
+            handle.current_token().await
+        };
+        let uri = crate::qr::pairing_uri(&host, port, &token);
+        match crate::qr::render_qr(&uri) {
+            Ok(image) => {
+                tracing::info!("QR de emparejamiento: {uri}");
+                if let Some(ui) = ui.upgrade() {
+                    ui.set_qr_image(image);
+                    ui.set_pair_uri(uri.into());
+                    ui.set_has_qr(true);
+                    ui.set_status_text("Escanea el QR con el teléfono".into());
+                }
+            }
+            Err(err) => {
+                tracing::warn!("no se pudo generar el QR: {err}");
+            }
+        }
+    });
+    if let Err(err) = result {
+        debug!("no se pudo generar el QR: {err}");
+    }
+}
+
 /// Corre el event loop en el hilo llamador (debe ser el hilo principal).
-pub fn run(frames: mpsc::Receiver<Frame>, events: mpsc::Receiver<ServerEvent>) -> Result<()> {
+pub fn run(
+    frames: mpsc::Receiver<Frame>,
+    events: mpsc::Receiver<ServerEvent>,
+    ctx: UiContext,
+) -> Result<()> {
     let app = App::new()?;
     let frames = Arc::new(Mutex::new(frames));
     let events = Arc::new(Mutex::new(events));
@@ -91,6 +140,24 @@ pub fn run(frames: mpsc::Receiver<Frame>, events: mpsc::Receiver<ServerEvent>) -
         debug!("keyframe solicitado desde la UI (se aplicará en el próximo stream)");
         let _ = app_weak;
     });
+
+    let pair_ui = app.as_weak();
+    let handle = ctx.handle.clone();
+    let host = ctx.host.clone();
+    let port = ctx.port;
+    let rotate = ctx.rotate_token;
+    app.on_pair(move || {
+        generate_pairing(pair_ui.clone(), handle.clone(), host.clone(), port, rotate);
+    });
+    if ctx.auto_pair {
+        generate_pairing(
+            app.as_weak(),
+            ctx.handle.clone(),
+            ctx.host.clone(),
+            ctx.port,
+            ctx.rotate_token,
+        );
+    }
 
     app.run()?;
     Ok(())

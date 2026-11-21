@@ -61,13 +61,40 @@ struct Session {
     disconnected_at: Instant,
 }
 
+/// Permite a la UI rotar el token de emparejamiento sin reiniciar el servidor.
+#[derive(Debug, Clone)]
+pub struct ServerHandle {
+    token: Arc<Mutex<[u8; TOKEN_LEN]>>,
+}
+
+impl ServerHandle {
+    /// Genera un token nuevo, invalida el anterior y devuelve el nuevo.
+    pub async fn rotate_token(&self) -> [u8; TOKEN_LEN] {
+        let token = generate_token();
+        *self.token.lock().await = token;
+        token
+    }
+
+    pub async fn current_token(&self) -> [u8; TOKEN_LEN] {
+        *self.token.lock().await
+    }
+}
+
 pub struct Server {
     config: ServerConfig,
+    token: Arc<Mutex<[u8; TOKEN_LEN]>>,
 }
 
 impl Server {
     pub fn new(config: ServerConfig) -> Self {
-        Self { config }
+        let token = Arc::new(Mutex::new(config.token));
+        Self { config, token }
+    }
+
+    pub fn handle(&self) -> ServerHandle {
+        ServerHandle {
+            token: Arc::clone(&self.token),
+        }
     }
 
     /// Acepta conexiones hasta que el listener falle o se cancele la tarea.
@@ -92,7 +119,7 @@ impl Server {
             debug!("conexión entrante desde {peer}");
             let frames = frames.clone();
             let events = events.clone();
-            let token = self.config.token;
+            let token = Arc::clone(&self.token);
             let device_name = self.config.device_name.clone();
             let busy = Arc::clone(&busy);
             let session = Arc::clone(&session);
@@ -142,7 +169,7 @@ where
 async fn handle_connection(
     socket: TcpStream,
     peer: SocketAddr,
-    token: [u8; TOKEN_LEN],
+    token: Arc<Mutex<[u8; TOKEN_LEN]>>,
     device_name: String,
     busy: Arc<AtomicBool>,
     session: Arc<Mutex<Option<Session>>>,
@@ -200,7 +227,8 @@ async fn handle_connection(
                 && s.disconnected_at.elapsed() < RESUME_WINDOW)
     };
 
-    if !resuming && !bool::from(hello.token.ct_eq(&token)) {
+    let expected_token = *token.lock().await;
+    if !resuming && !bool::from(hello.token.ct_eq(&expected_token)) {
         ack.status = ack::INVALID_TOKEN;
         ack.msg = "token incorrecto o caducado".into();
     } else if resuming && !valid_resume {
@@ -243,6 +271,10 @@ async fn handle_connection(
     )
     .await?;
     outgoing_seq = outgoing_seq.wrapping_add(1);
+    if !resuming {
+        // El token del QR es de un solo uso (§7.6 de PROTOCOL.md).
+        *token.lock().await = [0u8; TOKEN_LEN];
+    }
     busy.store(true, Ordering::Release);
     info!("teléfono conectado desde {peer}");
     let _ = events.send(ServerEvent::ClientConnected(peer)).await;

@@ -1,9 +1,12 @@
 package com.camzu.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,8 +44,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.google.zxing.integration.android.IntentIntegrator
+import com.google.zxing.integration.android.IntentResult
 import java.util.concurrent.Executors
 
+@Suppress("DEPRECATION") // IntentIntegrator usa startActivityForResult (ZXing 4.3).
 class MainActivity : ComponentActivity() {
 
     private val cameraGranted = mutableStateOf(false)
@@ -50,6 +57,26 @@ class MainActivity : ComponentActivity() {
     private val notificationsGranted = mutableStateOf(
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU,
     )
+    private val scanned = mutableStateOf<PairConnection?>(null)
+
+    private val qrIntegrator by lazy {
+        IntentIntegrator(this).apply {
+            setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+            setPrompt("Apunta al QR que muestra Camzu en el PC")
+            setBeepEnabled(false)
+            setOrientationLocked(true)
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        val result: IntentResult? = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
+        if (result != null) {
+            scanned.value = parsePairUri(result.contents)
+        } else {
+            @Suppress("DEPRECATION")
+            super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
 
     private val requestCameraPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -90,6 +117,9 @@ class MainActivity : ComponentActivity() {
                         onRequestPermission = {
                             requestCameraPermission.launch(Manifest.permission.CAMERA)
                         },
+                        scanned = scanned.value,
+                        onScannedConsumed = { scanned.value = null },
+                        onScan = { qrIntegrator.initiateScan() },
                     )
                 }
             }
@@ -98,12 +128,27 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun CamzuScreen(cameraGranted: Boolean, onRequestPermission: () -> Unit) {
+private fun CamzuScreen(
+    cameraGranted: Boolean,
+    onRequestPermission: () -> Unit,
+    scanned: PairConnection?,
+    onScannedConsumed: () -> Unit,
+    onScan: () -> Unit,
+) {
     val context = LocalContext.current
     var host by remember { mutableStateOf("") }
     var port by remember { mutableStateOf(Protocol.DEFAULT_PORT.toString()) }
     var token by remember { mutableStateOf("") }
     var streaming by remember { mutableStateOf(false) }
+
+    LaunchedEffect(scanned) {
+        if (scanned != null) {
+            host = scanned.host
+            port = scanned.port.toString()
+            token = scanned.token.joinToString("") { "%02x".format(it) }
+            onScannedConsumed()
+        }
+    }
 
     val parsedPort = port.toIntOrNull()
     val parsedToken = remember(token) { parseHexToken(token) }
@@ -147,6 +192,12 @@ private fun CamzuScreen(cameraGranted: Boolean, onRequestPermission: () -> Unit)
                         if (streaming) "Transmitiendo al computador" else "Vista previa local",
                         style = MaterialTheme.typography.titleMedium,
                     )
+                    Button(
+                        onClick = onScan,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Escanear QR del PC")
+                    }
                     OutlinedTextField(
                         value = host,
                         onValueChange = { host = it },
@@ -239,6 +290,23 @@ private fun CameraPreview(modifier: Modifier = Modifier) {
             executor.shutdown()
         }
     }
+}
+
+private data class PairConnection(val host: String, val port: Int, val token: ByteArray)
+
+private fun parsePairUri(text: String?): PairConnection? {
+    if (text.isNullOrBlank()) return null
+    val uri = runCatching { Uri.parse(text) }.getOrNull() ?: return null
+    if (uri.scheme != "camzu" || uri.host != "pair") return null
+    if (uri.getQueryParameter("v") != "1") return null
+    val host = uri.getQueryParameter("host") ?: return null
+    val port = uri.getQueryParameter("port")?.toIntOrNull() ?: return null
+    val tokenText = uri.getQueryParameter("token") ?: return null
+    val bytes = runCatching {
+        Base64.decode(tokenText, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+    }.getOrNull() ?: return null
+    if (bytes.size != Protocol.TOKEN_LEN) return null
+    return PairConnection(host, port, bytes)
 }
 
 private fun parseHexToken(text: String): ByteArray? {

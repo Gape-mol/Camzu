@@ -43,15 +43,29 @@ En Linux basta con `pkg-config`, `libclang-dev` y los paquetes de desarrollo de 
 cargo run -p camzu-app
 ```
 
-La ventana muestra la IP y el puerto de escucha en el estado; el token de emparejamiento se imprime en la consola. Puedes fijar otro puerto o token con:
+Pulsa **«Emparejar QR»** en la ventana para mostrar el código con IP, puerto y token. También puedes generarlo al arrancar con `--pair`. En el móvil, pulsa **«Escanear QR del PC»**. El token es de un solo uso: se rota al mostrar el QR y se invalida cuando el teléfono autentica.
+
+Opciones útiles:
 
 ```powershell
 cargo run -p camzu-app -- --port 52183 --token <64-hex>
+cargo run -p camzu-app -- --host 192.168.1.10   # elegir interfaz LAN
+cargo run -p camzu-app -- --usb --pair          # modo USB (ver abajo)
 ```
+
+### Modo USB (sin WiFi)
+
+En otra terminal, con el teléfono conectado por USB y la depuración activada:
+
+```powershell
+adb reverse tcp:52183 tcp:52183
+```
+
+Arranca el desktop con `--usb` y muestra el QR (el `host` será `127.0.0.1`). El tráfico va por el cable. Si ya habías emparejado por WiFi, escanear el QR del modo USB crea una sesión nueva.
 
 ## Compilar la app Android
 
-Abre `android/` con Android Studio (o usa `./gradlew assembleDebug` desde `android/` con `ANDROID_HOME` configurado). El wrapper de Gradle ya está versionado. Hito 1: vista previa local; el envío H.264 llega en el siguiente paso.
+Abre `android/` con Android Studio (o usa `./gradlew assembleDebug` desde `android/` con `ANDROID_HOME` configurado). El wrapper de Gradle ya está versionado. Incluye cámara, codificador H.264, cliente TCP, escáner QR y reconexión automática.
 
 ## Cómo trabajar con este repo
 

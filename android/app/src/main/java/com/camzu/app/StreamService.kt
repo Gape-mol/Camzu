@@ -50,6 +50,10 @@ class StreamService : Service() {
     @Volatile private var inputSurface: Surface? = null
     @Volatile private var cameraProvider: ProcessCameraProvider? = null
     @Volatile private var configSent = false
+    @Volatile private var connected = false
+    @Volatile private var ackPayload: ByteArray = ByteArray(0)
+    @Volatile private var sessionId = 0
+    @Volatile private var resumeToken: ByteArray? = null
     @Volatile private var sps: ByteArray = ByteArray(0)
     @Volatile private var pps: ByteArray = ByteArray(0)
     @Volatile private var encodedWidth = VIDEO_WIDTH
@@ -156,32 +160,114 @@ class StreamService : Service() {
     }
 
     private fun runStream(host: String, port: Int, token: ByteArray) {
+        var attempt = 0
+        while (running.get()) {
+            val ok = tryOnce(host, port, token)
+            if (ok) {
+                attempt = 0
+                while (running.get() && connected) {
+                    Thread.sleep(50)
+                }
+            }
+            if (!running.get()) break
+            releaseCameraAndEncoder()
+            // Backoff 0.5–15 s con jitter ±20 % (§13.4 del protocolo).
+            val backoff = minOf(15_000L, 500L shl minOf(attempt, 5))
+            attempt++
+            val delay = (backoff * (0.8 + Math.random() * 0.4)).toLong()
+            try {
+                Thread.sleep(delay)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        stopStreaming()
+    }
+
+    /** Intenta una conexión y handshake. Devuelve true si quedó autenticado. */
+    private fun tryOnce(host: String, port: Int, token: ByteArray): Boolean {
         val connection = Socket()
-        try {
+        return try {
             connection.tcpNoDelay = true
             connection.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
             socket = connection
             output = connection.getOutputStream()
+            ackStatus = -1
+            ackPayload = ByteArray(0)
+            connected = true
 
             val ackLatch = CountDownLatch(1)
-            val reader = Thread({ readLoop(DataInputStream(connection.getInputStream()), ackLatch) }, "camzu-reader")
+            val reader = Thread(
+                { readLoop(DataInputStream(connection.getInputStream()), ackLatch) },
+                "camzu-reader",
+            )
             reader.isDaemon = true
             reader.start()
 
-            write(ProtocolCodec.hello(token, Build.MODEL, nextSeq(), ProtocolCodec.nowUs()))
+            val resume = resumeToken
+            write(
+                ProtocolCodec.hello(
+                    if (resume != null) resume else token,
+                    Build.MODEL,
+                    nextSeq(),
+                    ProtocolCodec.nowUs(),
+                    if (resume != null) 1 else 0,
+                    sessionId,
+                ),
+            )
             if (!ackLatch.await(ACK_TIMEOUT_MS, TimeUnit.MILLISECONDS) || ackStatus != 0) {
-                Log.e(TAG, "Handshake rechazado (status=$ackStatus)")
-                return
+                Log.w(TAG, "Handshake rechazado (status=$ackStatus)")
+                if (ackStatus == 1 || ackStatus == 2 || ackStatus == 4) running.set(false)
+                connected = false
+                return false
             }
 
-            startCameraAndEncoder()
-            while (running.get()) {
-                Thread.sleep(50)
+            if (resume == null) {
+                ProtocolCodec.helloAckSession(ackPayload)?.let { (id, tokenBytes) ->
+                    sessionId = id
+                    resumeToken = tokenBytes
+                }
             }
+            releaseCameraAndEncoder()
+            startCameraAndEncoder()
+            Log.i(TAG, "Conectado; reanudación ${if (resume != null) "sí" else "no"}")
+            true
         } catch (e: Exception) {
-            Log.e(TAG, "Error en la transmisión", e)
-        } finally {
-            stopStreaming()
+            Log.w(TAG, "No se pudo conectar: ${e.message}")
+            connected = false
+            false
+        }
+    }
+
+    /** Libera cámara y encoder antes de reintentar o al detener. */
+    private fun releaseCameraAndEncoder() {
+        val done = CountDownLatch(1)
+        mainHandler.post {
+            try {
+                cameraProvider?.unbindAll()
+            } catch (e: Exception) {
+                Log.w(TAG, "Error liberando cámara", e)
+            }
+            cameraProvider = null
+            try {
+                inputSurface?.release()
+            } catch (e: Exception) {
+                Log.w(TAG, "Error liberando surface", e)
+            }
+            inputSurface = null
+            try {
+                encoder?.let { it.stop(); it.release() }
+            } catch (e: Exception) {
+                Log.w(TAG, "Error liberando encoder", e)
+            }
+            encoder = null
+            configSent = false
+            done.countDown()
+        }
+        try {
+            done.await(2, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
         }
     }
 
@@ -197,6 +283,7 @@ class StreamService : Service() {
                 when (header.type) {
                     Protocol.TYPE_HELLO_ACK -> {
                         ackStatus = ProtocolCodec.helloAckStatus(payload) ?: -1
+                        ackPayload = payload
                         ackLatch.countDown()
                     }
                     Protocol.TYPE_PING -> {
@@ -214,15 +301,17 @@ class StreamService : Service() {
                         write(ProtocolCodec.controlResponse(op, 0, requestId, nextSeq()))
                     }
                     Protocol.TYPE_BYE -> {
-                        Log.i(TAG, "El desktop envió Bye")
-                        running.set(false)
+                        Log.i(TAG, "El desktop envió Bye; reconectando")
+                        connected = false
+                        break
                     }
                 }
             } catch (e: Exception) {
-                if (running.get()) Log.w(TAG, "Se cerró el canal de control", e)
+                if (running.get()) Log.w(TAG, "Se cerró el canal de control: ${e.message}")
                 break
             }
         }
+        connected = false
         ackLatch.countDown()
     }
 
@@ -343,6 +432,10 @@ class StreamService : Service() {
                         }
                     }
                 }
+            } catch (_: IllegalStateException) {
+                // Liberar el codec mientras hay un dequeue pendiente cancela la
+                // llamada; es un cierre esperado al desconectar/reconectar.
+                break
             } catch (e: Exception) {
                 if (running.get()) Log.e(TAG, "Error en el encoder", e)
                 break
@@ -418,8 +511,8 @@ class StreamService : Service() {
                 stream.write(bytes)
                 stream.flush()
             } catch (e: Exception) {
-                Log.e(TAG, "Error escribiendo en el socket", e)
-                running.set(false)
+                Log.w(TAG, "Error escribiendo en el socket: ${e.message}")
+                connected = false
             }
         }
     }
