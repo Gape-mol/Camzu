@@ -24,8 +24,8 @@ Objetivo: abrir la app Android, y ver tu cámara en una ventana del PC.
   - `decode.rs` con `ffmpeg-next` 8.1 + swscale; test `server_e2e.rs` con stream H.264 real → RGBA.
 - [x] App: ventana Slint que muestra los frames (`@ui`)
   - `crates/app/ui/main.slint`, panel de estado y métricas; token/puerto por CLI.
-- [ ] Medir latencia extremo a extremo (objetivo: < 150 ms por WiFi)
-  - Estimación implementada con `Ping`/`Pong` (offset de reloj) + PTS, mostrada en el panel. Falta validar el objetivo con el teléfono por WiFi.
+- [x] Medir latencia extremo a extremo (objetivo: < 150 ms por WiFi)
+  - Medido con Motorola Edge 50 Fusion por WiFi LAN: **2–12 ms** (720×720 @ 30 fps). El panel muestra la estimación en vivo calculada con `Ping`/`Pong` + PTS. El reloj del sensor tiene un desfase fijo respecto al del sistema, así que el `Pong` usa el PTS del último frame como `recv_time_us`.
 
 ## Hito 2: Cámara virtual en Linux
 Objetivo: elegir "PhoneCam" como webcam en Zoom, OBS o el navegador.

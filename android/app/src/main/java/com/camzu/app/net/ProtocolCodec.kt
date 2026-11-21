@@ -67,9 +67,10 @@ object ProtocolCodec {
         return frame(Protocol.TYPE_PING, 0, seq, nowUs(), payload.array())
     }
 
-    fun pong(pingId: Int, echoUs: Long, seq: Int): ByteArray {
+    fun pong(pingId: Int, echoUs: Long, seq: Int, recvUs: Long = 0L): ByteArray {
+        val receiveTime = if (recvUs > 0) recvUs else nowUs()
         val payload = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
-        payload.putInt(pingId).putLong(echoUs).putLong(nowUs())
+        payload.putInt(pingId).putLong(echoUs).putLong(receiveTime)
         return frame(Protocol.TYPE_PONG, 0, seq, nowUs(), payload.array())
     }
 
@@ -124,5 +125,8 @@ object ProtocolCodec {
         return op to buffer.int
     }
 
-    fun nowUs(): Long = System.nanoTime() / 1000L
+    // CameraX/ImageProxy entrega timestamps de CLOCK_BOOTTIME (incluye el sueño
+    // del dispositivo), mientras System.nanoTime() no. Para que el desfase
+    // Ping/Pong sea comparable con el PTS de los frames usamos el mismo reloj.
+    fun nowUs(): Long = android.os.SystemClock.elapsedRealtimeNanos() / 1000L
 }

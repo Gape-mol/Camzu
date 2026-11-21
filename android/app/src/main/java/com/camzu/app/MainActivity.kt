@@ -45,12 +45,10 @@ import java.util.concurrent.Executors
 class MainActivity : ComponentActivity() {
 
     private val cameraGranted = mutableStateOf(false)
+    // No se puede llamar a checkSelfPermission aquí: la Activity aún no tiene
+    // contexto (no se ha ejecutado attachBaseContext). Se inicializa en onCreate.
     private val notificationsGranted = mutableStateOf(
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED,
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU,
     )
 
     private val requestCameraPermission =
@@ -65,6 +63,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        notificationsGranted.value = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
 
         cameraGranted.value = ContextCompat.checkSelfPermission(
             this,

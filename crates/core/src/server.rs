@@ -250,7 +250,8 @@ async fn handle_connection(
     // 2. Bucle de streaming.
     let mut decoder: Option<H264Decoder> = None;
     let mut config_signature: Option<(u16, u16, Vec<u8>, Vec<u8>)> = None;
-    let mut last_frame_seq: Option<u32> = None;
+    // seq es por dirección y cuenta TODOS los mensajes (Pong/Control incluidos).
+    let mut last_client_seq: Option<u32> = None;
     let mut waiting_idr = false;
     let mut last_keyframe_request = Instant::now() - KEYFRAME_COOLDOWN;
     let mut ping_id = 0u32;
@@ -281,6 +282,21 @@ async fn handle_connection(
                     }
                 };
                 last_activity = Instant::now();
+                debug!(
+                    "recv {:?} seq={} flags={:#04x} len={}",
+                    msg.message_type(),
+                    msg.seq,
+                    msg.flags,
+                    msg.video_frame_len().unwrap_or(0)
+                );
+
+                if let Some(last) = last_client_seq
+                    && msg.seq.wrapping_sub(last) != 1
+                    && matches!(msg.payload, Payload::VideoFrame(_))
+                {
+                    waiting_idr = true;
+                }
+                last_client_seq = Some(msg.seq);
 
                 match msg.payload {
                     Payload::Hello(_) => {
@@ -311,16 +327,6 @@ async fn handle_connection(
                         let is_keyframe = (msg.flags & 0x01) != 0;
                         let has_param_sets = (msg.flags & 0x02) != 0;
 
-                        // Un hueco de seq implica descarte en el emisor: la cadena
-                        // de predicción está rota hasta el próximo IDR (§9.4).
-                        if let Some(last) = last_frame_seq
-                            && msg.seq.wrapping_sub(last) != 1
-                            && !is_keyframe
-                        {
-                            waiting_idr = true;
-                        }
-                        last_frame_seq = Some(msg.seq);
-
                         if decoder.is_none() {
                             send_bye(&mut writer, bye::PROTOCOL_ERROR, "frame sin VideoConfig", outgoing_seq).await;
                             break Ok(());
@@ -350,6 +356,10 @@ async fn handle_connection(
                                     let now = monotonic_us() as i64;
                                     let capture = msg.timestamp_us as i64 - offset;
                                     let latency_us = (now - capture).clamp(0, 60_000_000);
+                                    debug!(
+                                        "latencia: now={now} frame_ts={} offset={offset} capture={capture} us={latency_us}",
+                                        msg.timestamp_us
+                                    );
                                     if last_latency_report.elapsed() >= Duration::from_millis(500) {
                                         last_latency_report = Instant::now();
                                         let _ = events
@@ -408,8 +418,12 @@ async fn handle_connection(
                         }
                     }
                     Payload::Control(c) => {
-                        // Respuestas a nuestros RequestKeyframe y operaciones
-                        // desconocidas (forward compatibility, §10.3).
+                        // Un CONTROL con flag RESPONSE es la respuesta a nuestro
+                        // RequestKeyframe: no se vuelve a responder (evita bucle).
+                        if (msg.flags & 0x04) != 0 {
+                            continue;
+                        }
+                        // Operaciones desconocidas: responder status=1 sin cerrar (§10.3).
                         let status = if c.op == 0x01 { 0 } else { 1 };
                         let response = Message::new(Payload::Control(Control {
                             op: c.op,

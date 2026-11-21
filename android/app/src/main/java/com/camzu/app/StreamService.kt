@@ -56,6 +56,8 @@ class StreamService : Service() {
     @Volatile private var encodedWidth = 640
     @Volatile private var encodedHeight = 480
     @Volatile private var ackStatus = -1
+    /** PTS del último frame, en el reloj de la cámara (≠ reloj del sistema). */
+    @Volatile private var lastFrameTimestampUs = 0L
 
     /** El servicio no es Activity: necesitamos un LifecycleOwner para CameraX. */
     private val lifecycleOwner = object : LifecycleOwner {
@@ -83,7 +85,7 @@ class StreamService : Service() {
 
         val host = intent?.getStringExtra(EXTRA_HOST).orEmpty()
         val port = intent?.getIntExtra(EXTRA_PORT, Protocol.DEFAULT_PORT) ?: Protocol.DEFAULT_PORT
-        val token = intent?.getByteArrayExtra(EXTRA_TOKEN)
+        val token = parseToken(intent)
         if (host.isEmpty() || token == null || token.size != Protocol.TOKEN_LEN) {
             Log.e(TAG, "Faltan host o token válido; no se inicia la transmisión")
             stopSelf()
@@ -97,6 +99,19 @@ class StreamService : Service() {
         stopStreaming()
         cameraExecutor.shutdown()
         super.onDestroy()
+    }
+
+    /** El token llega como bytes desde la UI; en hex permite arrancar el servicio con adb. */
+    private fun parseToken(intent: Intent?): ByteArray? {
+        intent?.getByteArrayExtra(EXTRA_TOKEN)?.let { return it }
+        val hex = intent?.getStringExtra(EXTRA_TOKEN_HEX) ?: return null
+        if (hex.length != Protocol.TOKEN_LEN * 2) return null
+        val bytes = ByteArray(Protocol.TOKEN_LEN)
+        for (index in bytes.indices) {
+            bytes[index] = hex.substring(index * 2, index * 2 + 2).toIntOrNull(16)?.toByte()
+                ?: return null
+        }
+        return bytes
     }
 
     private fun startStreaming(host: String, port: Int, token: ByteArray) {
@@ -179,9 +194,14 @@ class StreamService : Service() {
                     }
                     Protocol.TYPE_PING -> {
                         val (pingId, echoUs) = ProtocolCodec.pongFields(payload) ?: continue
-                        write(ProtocolCodec.pong(pingId, echoUs, nextSeq()))
+                        // Usamos el reloj de la cámara para que el offset sirva
+                        // al compararlo con el PTS de los frames (≤ 1 frame de error).
+                        write(ProtocolCodec.pong(pingId, echoUs, nextSeq(), lastFrameTimestampUs))
                     }
                     Protocol.TYPE_CONTROL -> {
+                        // Un CONTROL con flag RESPONSE es la respuesta a nuestro
+                        // propio mensaje: no hay que volver a responderlo.
+                        if (header.flags.toInt() and Protocol.FLAG_RESPONSE.toInt() != 0) continue
                         val (op, requestId) = ProtocolCodec.controlFields(payload) ?: continue
                         if (op == 0x01.toByte()) requestKeyframe()
                         write(ProtocolCodec.controlResponse(op, 0, requestId, nextSeq()))
@@ -212,25 +232,6 @@ class StreamService : Service() {
 
     @Suppress("DEPRECATION") // setTargetResolution sigue siendo el mecanismo estable en CameraX 1.4.
     private fun startCameraAndEncoder() {
-        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        val format = MediaFormat.createVideoFormat(
-            MediaFormat.MIMETYPE_VIDEO_AVC,
-            encodedWidth,
-            encodedHeight,
-        )
-        format.setInteger(
-            MediaFormat.KEY_COLOR_FORMAT,
-            android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
-        )
-        format.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE_BPS)
-        format.setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
-        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        codec.start()
-        encoder = codec
-
-        Thread({ encodeLoop(codec) }, "camzu-encoder").start()
-
         mainHandler.post {
             val future = ProcessCameraProvider.getInstance(applicationContext)
             future.addListener(
@@ -239,17 +240,17 @@ class StreamService : Service() {
                         val provider = future.get()
                         cameraProvider = provider
                         val analysis = ImageAnalysis.Builder()
-                            .setTargetResolution(android.util.Size(encodedWidth, encodedHeight))
+                            .setTargetResolution(android.util.Size(640, 480))
                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                             .build()
-                        analysis.setAnalyzer(cameraExecutor) { image -> analyze(image, codec) }
+                        analysis.setAnalyzer(cameraExecutor) { image -> analyze(image) }
                         provider.unbindAll()
                         provider.bindToLifecycle(
                             lifecycleOwner,
                             CameraSelector.DEFAULT_BACK_CAMERA,
                             analysis,
                         )
-                        Log.i(TAG, "Cámara y encoder iniciados")
+                        Log.i(TAG, "Cámara iniciada; esperando el primer frame para configurar el encoder")
                     } catch (e: Exception) {
                         Log.e(TAG, "No se pudo iniciar la cámara", e)
                         stopStreaming()
@@ -260,12 +261,39 @@ class StreamService : Service() {
         }
     }
 
-    private fun analyze(image: androidx.camera.core.ImageProxy, codec: MediaCodec) {
+    /** El encoder se crea con el tamaño real del primer frame de CameraX. */
+    private fun ensureEncoder(width: Int, height: Int): MediaCodec {
+        encoder?.let { return it }
+        synchronized(this) {
+            encoder?.let { return it }
+            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
+            format.setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
+            )
+            format.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE_BPS)
+            format.setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+            encodedWidth = width
+            encodedHeight = height
+            encoder = codec
+            Thread({ encodeLoop(codec) }, "camzu-encoder").start()
+            Log.i(TAG, "Encoder iniciado: ${width}x$height")
+            return codec
+        }
+    }
+
+    private fun analyze(image: androidx.camera.core.ImageProxy) {
         try {
-            if (!running.get() || !configSent || image.format != ImageFormat.YUV_420_888) {
+            if (!running.get() || image.format != ImageFormat.YUV_420_888) {
                 image.close()
                 return
             }
+            val codec = ensureEncoder(image.width, image.height)
+            lastFrameTimestampUs = image.imageInfo.timestamp / 1000L
             val index = codec.dequeueInputBuffer(0)
             if (index < 0) {
                 image.close()
@@ -307,7 +335,9 @@ class StreamService : Service() {
         val source = plane.buffer
         val rowStride = plane.rowStride
         val pixelStride = plane.pixelStride
+        val capacity = destination.capacity()
         for (row in 0 until height) {
+            if (offset + row * width + width > capacity) break
             if (pixelStride == 1) {
                 source.position(row * rowStride)
                 val line = ByteArray(width)
@@ -478,6 +508,7 @@ class StreamService : Service() {
         const val EXTRA_HOST = "host"
         const val EXTRA_PORT = "port"
         const val EXTRA_TOKEN = "token"
+        const val EXTRA_TOKEN_HEX = "token_hex"
         private const val CHANNEL_ID = "camzu_stream"
         private const val NOTIFICATION_ID = 1
         private const val CONNECT_TIMEOUT_MS = 5_000
