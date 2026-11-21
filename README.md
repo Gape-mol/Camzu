@@ -43,7 +43,9 @@ En Linux basta con `pkg-config`, `libclang-dev` y los paquetes de desarrollo de 
 cargo run -p camzu-app
 ```
 
-Pulsa **«Emparejar QR»** en la ventana para mostrar el código con IP, puerto y token. También puedes generarlo al arrancar con `--pair`. En el móvil, pulsa **«Escanear QR del PC»**. El token es de un solo uso: se rota al mostrar el QR y se invalida cuando el teléfono autentica.
+Pulsa **«Emparejar QR»** en la ventana para mostrar el código con IP, puerto y token. También puedes generarlo al arrancar con `--pair`; el panel tiene un botón **«Cerrar QR»**. En el móvil, pulsa **«Escanear QR del PC»** (vertical, con marco cuadrado). El token es de un solo uso: se rota al mostrar el QR y se invalida cuando el teléfono autentica.
+
+El panel muestra la resolución y los FPS **anunciados por el teléfono** en tiempo real (si cambia la configuración se actualiza solo), junto a los FPS medidos localmente.
 
 Opciones útiles:
 
@@ -66,6 +68,8 @@ Arranca el desktop con `--usb` y muestra el QR (el `host` será `127.0.0.1`). El
 ## Compilar la app Android
 
 Abre `android/` con Android Studio (o usa `./gradlew assembleDebug` desde `android/` con `ANDROID_HOME` configurado). El wrapper de Gradle ya está versionado. Incluye cámara, codificador H.264, cliente TCP, escáner QR y reconexión automática.
+
+El botón **«Ajustes»** permite elegir resolución y FPS (detectados de la cámara), cámara frontal/trasera, idioma (español, inglés, portugués) y consultar la información de la app. **Toca la vista previa** para enfocar en ese punto; el enfoque se aplica también a la cámara que transmite.
 
 ## Cómo trabajar con este repo
 

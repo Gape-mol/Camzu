@@ -49,6 +49,12 @@ pub enum ServerEvent {
         reason: String,
     },
     DecodeError(String),
+    /// Configuración de vídeo anunciada por el teléfono (puede cambiar en vivo).
+    VideoConfig {
+        width: u32,
+        height: u32,
+        fps: u32,
+    },
     /// Latencia estimada extremo a extremo, calculada con el desfase de relojes
     /// de `Ping`/`Pong` y el PTS del frame.
     LatencyMs(u32),
@@ -344,7 +350,15 @@ async fn handle_connection(
                                     decoder = Some(d);
                                     config_signature = Some(signature);
                                     waiting_idr = true;
-                                    info!("video configurado: {}x{}", cfg.width, cfg.height);
+                                    let fps = (u32::from(cfg.fps_num) / u32::from(cfg.fps_den).max(1)).max(1);
+                                    let _ = events
+                                        .send(ServerEvent::VideoConfig {
+                                            width: u32::from(cfg.width),
+                                            height: u32::from(cfg.height),
+                                            fps,
+                                        })
+                                        .await;
+                                    info!("video configurado: {}x{} @{} fps", cfg.width, cfg.height, fps);
                                 }
                                 Err(err) => {
                                     let _ = events.send(ServerEvent::DecodeError(err.to_string())).await;

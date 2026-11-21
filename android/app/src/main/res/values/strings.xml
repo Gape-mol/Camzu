@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Camzu</string>
+    <string name="preview_local">Vista previa local</string>
+    <string name="scan_qr">Escanear QR del PC</string>
+    <string name="ip_pc">IP del PC</string>
+    <string name="port">Puerto</string>
+    <string name="token_hex">Token (hex)</string>
+    <string name="start_stream">Iniciar transmisión</string>
+    <string name="stop_stream">Detener transmisión</string>
+    <string name="stream_active">Transmitiendo al computador</string>
+    <string name="camera_permission">Camzu necesita acceso a la cámara.</string>
+    <string name="grant_permission">Conceder permiso</string>
+    <string name="settings">Ajustes</string>
+    <string name="resolution">Resolución</string>
+    <string name="fps">FPS</string>
+    <string name="camera">Cámara</string>
+    <string name="camera_back">Trasera</string>
+    <string name="camera_front">Frontal</string>
+    <string name="language">Idioma</string>
+    <string name="app_info">Información de la app</string>
+    <string name="focus_hint">Toca la vista previa para enfocar en ese punto.</string>
+    <string name="qr_prompt">Coloca el QR de Camzu dentro del recuadro</string>
+    <string name="notification_title">Camzu</string>
+    <string name="notification_text">Transmitiendo cámara al computador</string>
+    <string name="saved">Guardado</string>
+    <string name="back">Volver</string>
+    <string name="app_description">Usa la cámara del teléfono como webcam del computador por WiFi o USB.</string>
+    <string name="version">Versión</string>
+    <string name="connecting">Conectando…</string>
+</resources>

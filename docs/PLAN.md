@@ -38,7 +38,9 @@ Objetivo: elegir "PhoneCam" como webcam en Zoom, OBS o el navegador.
 - [x] QR en el desktop con IP, puerto y token (`@ui`, `@protocol`)
   - Botón «Emparejar QR» (o `--pair` al arrancar) genera `camzu://pair?v=1&host=...&port=...&token=<base64url>`. Token de un solo uso: se rota al generar el QR y se invalida tras autenticar.
 - [x] Escaneo de QR en Android (`@android`)
-  - `IntentIntegrator` de ZXing (cámara propia, se libera al volver); valida `v=1`, IP, puerto y token de 32 bytes y rellena los campos. Se cambió de ML Kit a ZXing porque la conversión YUV→NV21 no detectaba el QR. QR ampliado en el desktop para facilitar la lectura.
+  - Escáner propio con `BarcodeView` de ZXing: vertical y con marco cuadrado; valida `v=1`, IP, puerto y token de 32 bytes y rellena los campos. Se cambió de ML Kit a ZXing porque la conversión YUV→NV21 no detectaba el QR. QR ampliado en el desktop para facilitar la lectura.
+  - Ajustes en Android: resolución y fps detectados de la cámara, cámara frontal/trasera, idioma (es/en/pt), información de la app y enfoque tocando la vista previa (también aplica a la cámara del servicio).
+  - Desktop: botón «Cerrar QR» y `ServerEvent::VideoConfig` para mostrar resolución y fps anunciados por el móvil en tiempo real.
 - [x] Modo USB con `adb reverse` (`@rust-core`)
   - Flag `--usb`: escucha en `127.0.0.1` y el QR usa `host=127.0.0.1`. Documentado en README junto a `adb reverse tcp:52183 tcp:52183`.
 - [x] Reconexión automática (`@rust-core`, `@android`)

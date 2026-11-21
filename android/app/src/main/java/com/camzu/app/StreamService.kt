@@ -14,7 +14,10 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import android.view.Surface
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.DisplayOrientedMeteringPointFactory
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
@@ -22,6 +25,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import com.camzu.app.data.Protocol
+import com.camzu.app.data.SettingsStore
 import com.camzu.app.net.ProtocolCodec
 import java.io.DataInputStream
 import java.net.InetSocketAddress
@@ -58,6 +62,10 @@ class StreamService : Service() {
     @Volatile private var pps: ByteArray = ByteArray(0)
     @Volatile private var encodedWidth = VIDEO_WIDTH
     @Volatile private var encodedHeight = VIDEO_HEIGHT
+    private var streamWidth = VIDEO_WIDTH
+    private var streamHeight = VIDEO_HEIGHT
+    private var streamFps = FPS
+    private var streamFront = false
     @Volatile private var ackStatus = -1
     /** PTS del último frame, en el reloj de la cámara (≠ reloj del sistema). */
     @Volatile private var lastFrameTimestampUs = 0L
@@ -119,6 +127,12 @@ class StreamService : Service() {
 
     private fun startStreaming(host: String, port: Int, token: ByteArray) {
         if (!running.compareAndSet(false, true)) return
+        SettingsStore.resolution(this).let { (w, h) ->
+            streamWidth = w
+            streamHeight = h
+        }
+        streamFps = SettingsStore.fps(this)
+        streamFront = SettingsStore.camera(this) == "front"
         configSent = false
         Thread({ runStream(host, port, token) }, "camzu-stream").start()
     }
@@ -243,6 +257,7 @@ class StreamService : Service() {
     private fun releaseCameraAndEncoder() {
         val done = CountDownLatch(1)
         mainHandler.post {
+            FocusController.unregister()
             try {
                 cameraProvider?.unbindAll()
             } catch (e: Exception) {
@@ -343,12 +358,12 @@ class StreamService : Service() {
                         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                         val format = MediaFormat.createVideoFormat(
                             MediaFormat.MIMETYPE_VIDEO_AVC,
-                            VIDEO_WIDTH,
-                            VIDEO_HEIGHT,
+                            streamWidth,
+                            streamHeight,
                         )
                         // Con Surface de entrada no se fija KEY_COLOR_FORMAT.
                         format.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE_BPS)
-                        format.setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
+                        format.setInteger(MediaFormat.KEY_FRAME_RATE, streamFps)
                         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                         // createInputSurface solo es válido en estado CONFIGURED.
@@ -356,8 +371,8 @@ class StreamService : Service() {
                         codec.start()
                         encoder = codec
                         inputSurface = surface
-                        encodedWidth = VIDEO_WIDTH
-                        encodedHeight = VIDEO_HEIGHT
+                        encodedWidth = streamWidth
+                        encodedHeight = streamHeight
 
                         val preview = Preview.Builder()
                             .setTargetRotation(Surface.ROTATION_0)
@@ -368,13 +383,33 @@ class StreamService : Service() {
                             }
                         }
                         provider.unbindAll()
-                        provider.bindToLifecycle(
+                        val camera: Camera = provider.bindToLifecycle(
                             lifecycleOwner,
-                            CameraSelector.DEFAULT_BACK_CAMERA,
+                            if (streamFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA,
                             preview,
                         )
+                        // Enfoque al tocar: el punto se calcula sobre la vista
+                        // previa y se aplica a la cámara que alimenta el encoder.
+                        val display = (getSystemService(android.content.Context.WINDOW_SERVICE)
+                            as android.view.WindowManager).defaultDisplay
+                        val factory = DisplayOrientedMeteringPointFactory(
+                            display,
+                            camera.cameraInfo,
+                            streamWidth.toFloat(),
+                            streamHeight.toFloat(),
+                        )
+                        FocusController.register { x, y ->
+                            try {
+                                val point = factory.createPoint(x * streamWidth, y * streamHeight)
+                                camera.cameraControl.startFocusAndMetering(
+                                    FocusMeteringAction.Builder(point).build(),
+                                )
+                            } catch (e: Exception) {
+                                Log.w(TAG, "No se pudo enfocar: ${e.message}")
+                            }
+                        }
                         Thread({ encodeLoop(codec) }, "camzu-encoder").start()
-                        Log.i(TAG, "Cámara → Surface → encoder: ${VIDEO_WIDTH}x$VIDEO_HEIGHT")
+                        Log.i(TAG, "Cámara → Surface → encoder: ${streamWidth}x$streamHeight @$streamFps")
                     } catch (e: Exception) {
                         Log.e(TAG, "No se pudo iniciar la cámara/encoder", e)
                         stopStreaming()
@@ -403,7 +438,7 @@ class StreamService : Service() {
                                 ProtocolCodec.videoConfig(
                                     encodedWidth,
                                     encodedHeight,
-                                    FPS,
+                                    streamFps,
                                     BITRATE_BPS,
                                     sps,
                                     pps,

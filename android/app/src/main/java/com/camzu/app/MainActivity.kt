@@ -1,6 +1,8 @@
 package com.camzu.app
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -9,19 +11,23 @@ import android.os.Bundle
 import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -30,26 +36,37 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.camzu.app.data.Protocol
+import com.camzu.app.data.SettingsStore
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import com.google.zxing.integration.android.IntentIntegrator
-import com.google.zxing.integration.android.IntentResult
 import java.util.concurrent.Executors
 
-@Suppress("DEPRECATION") // IntentIntegrator usa startActivityForResult (ZXing 4.3).
 class MainActivity : ComponentActivity() {
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(SettingsStore.withLocale(newBase))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (SettingsStore.appliedLanguage != null && SettingsStore.appliedLanguage != SettingsStore.language(this)) {
+            recreate()
+        }
+    }
 
     private val cameraGranted = mutableStateOf(false)
     // No se puede llamar a checkSelfPermission aquí: la Activity aún no tiene
@@ -57,27 +74,6 @@ class MainActivity : ComponentActivity() {
     private val notificationsGranted = mutableStateOf(
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU,
     )
-    private val scanned = mutableStateOf<PairConnection?>(null)
-
-    private val qrIntegrator by lazy {
-        IntentIntegrator(this).apply {
-            setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
-            setPrompt("Apunta al QR que muestra Camzu en el PC")
-            setBeepEnabled(false)
-            setOrientationLocked(true)
-        }
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        val result: IntentResult? = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
-        if (result != null) {
-            scanned.value = parsePairUri(result.contents)
-        } else {
-            @Suppress("DEPRECATION")
-            super.onActivityResult(requestCode, resultCode, data)
-        }
-    }
-
     private val requestCameraPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             cameraGranted.value = granted
@@ -117,9 +113,9 @@ class MainActivity : ComponentActivity() {
                         onRequestPermission = {
                             requestCameraPermission.launch(Manifest.permission.CAMERA)
                         },
-                        scanned = scanned.value,
-                        onScannedConsumed = { scanned.value = null },
-                        onScan = { qrIntegrator.initiateScan() },
+                        onSettings = {
+                            startActivity(Intent(this, SettingsActivity::class.java))
+                        },
                     )
                 }
             }
@@ -131,22 +127,23 @@ class MainActivity : ComponentActivity() {
 private fun CamzuScreen(
     cameraGranted: Boolean,
     onRequestPermission: () -> Unit,
-    scanned: PairConnection?,
-    onScannedConsumed: () -> Unit,
-    onScan: () -> Unit,
+    onSettings: () -> Unit,
 ) {
     val context = LocalContext.current
     var host by remember { mutableStateOf("") }
     var port by remember { mutableStateOf(Protocol.DEFAULT_PORT.toString()) }
     var token by remember { mutableStateOf("") }
     var streaming by remember { mutableStateOf(false) }
-
-    LaunchedEffect(scanned) {
-        if (scanned != null) {
-            host = scanned.host
-            port = scanned.port.toString()
-            token = scanned.token.joinToString("") { "%02x".format(it) }
-            onScannedConsumed()
+    val scanLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val uriText = result.data?.getStringExtra(QrScannerActivity.EXTRA_URI)
+            parsePairUri(uriText)?.let { (scannedHost, scannedPort, scannedToken) ->
+                host = scannedHost
+                port = scannedPort.toString()
+                token = scannedToken.joinToString("") { "%02x".format(it) }
+            }
         }
     }
 
@@ -162,7 +159,27 @@ private fun CamzuScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Camzu", style = MaterialTheme.typography.headlineMedium)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.White)
+                    .zIndex(2f)
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = Color.Black,
+                )
+                Button(
+                    onClick = onSettings,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6750A4)),
+                ) {
+                    Text(stringResource(R.string.settings), color = Color.White)
+                }
+            }
 
             Box(
                 modifier = Modifier
@@ -177,8 +194,8 @@ private fun CamzuScreen(
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text("Camzu necesita acceso a la cámara.")
-                        Button(onClick = onRequestPermission) { Text("Conceder permiso") }
+                        Text(stringResource(R.string.camera_permission))
+                        Button(onClick = onRequestPermission) { Text(stringResource(R.string.grant_permission)) }
                     }
                 }
             }
@@ -189,33 +206,35 @@ private fun CamzuScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        if (streaming) "Transmitiendo al computador" else "Vista previa local",
+                        stringResource(if (streaming) R.string.stream_active else R.string.preview_local),
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Button(
-                        onClick = onScan,
+                        onClick = {
+                            scanLauncher.launch(Intent(context, QrScannerActivity::class.java))
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Escanear QR del PC")
+                        Text(stringResource(R.string.scan_qr))
                     }
                     OutlinedTextField(
                         value = host,
                         onValueChange = { host = it },
-                        label = { Text("IP del PC") },
+                        label = { Text(stringResource(R.string.ip_pc)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = port,
                         onValueChange = { port = it },
-                        label = { Text("Puerto") },
+                        label = { Text(stringResource(R.string.port)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = token,
                         onValueChange = { token = it },
-                        label = { Text("Token (hex)") },
+                        label = { Text(stringResource(R.string.token_hex)) },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
@@ -235,7 +254,7 @@ private fun CamzuScreen(
                         enabled = streaming || canStream,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(if (streaming) "Detener transmisión" else "Iniciar transmisión")
+                        Text(stringResource(if (streaming) R.string.stop_stream else R.string.start_stream))
                     }
                 }
             }
@@ -248,10 +267,22 @@ private fun CameraPreview(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val executor = remember { Executors.newSingleThreadExecutor() }
+    val cameraHolder = remember { mutableStateOf<androidx.camera.core.Camera?>(null) }
     val previewView = remember {
         PreviewView(context).apply {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             scaleType = PreviewView.ScaleType.FILL_CENTER
+            setOnTouchListener { view, event ->
+                if (event.action == android.view.MotionEvent.ACTION_UP) {
+                    val point = meteringPointFactory.createPoint(event.x, event.y)
+                    cameraHolder.value?.cameraControl?.startFocusAndMetering(
+                        androidx.camera.core.FocusMeteringAction.Builder(point).build(),
+                    )
+                    FocusController.focus(event.x / view.width, event.y / view.height)
+                    view.performClick()
+                }
+                false
+            }
         }
     }
 
@@ -263,21 +294,26 @@ private fun CameraPreview(modifier: Modifier = Modifier) {
         providerFuture.addListener(
             {
                 cameraProvider = providerFuture.get()
-                val preview = Preview.Builder().build().also { useCase ->
-                    useCase.setSurfaceProvider(previewView.surfaceProvider)
+                val (width, height) = SettingsStore.resolution(context)
+                val selector = if (SettingsStore.camera(context) == "front") {
+                    CameraSelector.DEFAULT_FRONT_CAMERA
+                } else {
+                    CameraSelector.DEFAULT_BACK_CAMERA
                 }
-                // Preparado para el encoder: el análisis entrega YUV_420_888.
+                val preview = Preview.Builder()
+                    .setTargetRotation(previewView.display.rotation)
+                    .build()
+                    .also { useCase -> useCase.setSurfaceProvider(previewView.surfaceProvider) }
                 val analysis = ImageAnalysis.Builder()
+                    .setTargetResolution(android.util.Size(width, height))
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
-                    .also { useCase ->
-                        useCase.setAnalyzer(executor) { image -> image.close() }
-                    }
+                    .also { useCase -> useCase.setAnalyzer(executor) { image -> image.close() } }
 
                 cameraProvider?.unbindAll()
-                cameraProvider?.bindToLifecycle(
+                cameraHolder.value = cameraProvider?.bindToLifecycle(
                     lifecycleOwner,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
+                    selector,
                     preview,
                     analysis,
                 )

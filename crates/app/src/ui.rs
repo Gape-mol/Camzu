@@ -100,6 +100,10 @@ pub fn run(
                         ServerEvent::DecodeError(err) => {
                             ui.set_status_text(format!("Error de vídeo: {err}").into());
                         }
+                        ServerEvent::VideoConfig { width, height, fps } => {
+                            ui.set_resolution(format!("{width}×{height}").into());
+                            ui.set_source_fps(fps.to_string().into());
+                        }
                         ServerEvent::LatencyMs(ms) => {
                             ui.set_latency(format!("{ms} ms").into());
                         }
@@ -148,6 +152,12 @@ pub fn run(
     let rotate = ctx.rotate_token;
     app.on_pair(move || {
         generate_pairing(pair_ui.clone(), handle.clone(), host.clone(), port, rotate);
+    });
+    let close_ui = app.as_weak();
+    app.on_close_qr(move || {
+        if let Some(ui) = close_ui.upgrade() {
+            ui.set_has_qr(false);
+        }
     });
     if ctx.auto_pair {
         generate_pairing(
