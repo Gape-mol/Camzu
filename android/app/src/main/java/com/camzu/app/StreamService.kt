@@ -6,7 +6,6 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.graphics.ImageFormat
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Build
@@ -16,7 +15,7 @@ import android.os.Looper
 import android.util.Log
 import android.view.Surface
 import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -27,7 +26,6 @@ import com.camzu.app.net.ProtocolCodec
 import java.io.DataInputStream
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -49,12 +47,13 @@ class StreamService : Service() {
     @Volatile private var socket: Socket? = null
     @Volatile private var output: java.io.OutputStream? = null
     @Volatile private var encoder: MediaCodec? = null
+    @Volatile private var inputSurface: Surface? = null
     @Volatile private var cameraProvider: ProcessCameraProvider? = null
     @Volatile private var configSent = false
     @Volatile private var sps: ByteArray = ByteArray(0)
     @Volatile private var pps: ByteArray = ByteArray(0)
-    @Volatile private var encodedWidth = 640
-    @Volatile private var encodedHeight = 480
+    @Volatile private var encodedWidth = VIDEO_WIDTH
+    @Volatile private var encodedHeight = VIDEO_HEIGHT
     @Volatile private var ackStatus = -1
     /** PTS del último frame, en el reloj de la cámara (≠ reloj del sistema). */
     @Volatile private var lastFrameTimestampUs = 0L
@@ -127,15 +126,8 @@ class StreamService : Service() {
         } catch (e: Exception) {
             Log.w(TAG, "Error cerrando socket", e)
         }
-        try {
-            encoder?.let { codec ->
-                codec.stop()
-                codec.release()
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Error liberando encoder", e)
-        }
-        encoder = null
+        // La cámara usa la Surface del encoder: hay que desbindear primero para
+        // que CameraX deje de escribir en ella antes de liberarla.
         mainHandler.post {
             try {
                 cameraProvider?.unbindAll()
@@ -143,6 +135,21 @@ class StreamService : Service() {
                 Log.w(TAG, "Error liberando cámara", e)
             }
             cameraProvider = null
+            try {
+                inputSurface?.release()
+            } catch (e: Exception) {
+                Log.w(TAG, "Error liberando surface", e)
+            }
+            inputSurface = null
+            try {
+                encoder?.let { codec ->
+                    codec.stop()
+                    codec.release()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Error liberando encoder", e)
+            }
+            encoder = null
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -230,7 +237,11 @@ class StreamService : Service() {
         }
     }
 
-    @Suppress("DEPRECATION") // setTargetResolution sigue siendo el mecanismo estable en CameraX 1.4.
+    /**
+     * CameraX entrega los frames directamente a la Surface de entrada del
+     * encoder. Así evitamos copiar YUV a mano: el color lo gestiona el pipeline
+     * de la cámara y el codec recibe exactamente el formato que espera.
+     */
     private fun startCameraAndEncoder() {
         mainHandler.post {
             val future = ProcessCameraProvider.getInstance(applicationContext)
@@ -239,119 +250,49 @@ class StreamService : Service() {
                     try {
                         val provider = future.get()
                         cameraProvider = provider
-                        val analysis = ImageAnalysis.Builder()
-                            .setTargetResolution(android.util.Size(640, 480))
-                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+
+                        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                        val format = MediaFormat.createVideoFormat(
+                            MediaFormat.MIMETYPE_VIDEO_AVC,
+                            VIDEO_WIDTH,
+                            VIDEO_HEIGHT,
+                        )
+                        // Con Surface de entrada no se fija KEY_COLOR_FORMAT.
+                        format.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE_BPS)
+                        format.setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
+                        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                        // createInputSurface solo es válido en estado CONFIGURED.
+                        val surface = codec.createInputSurface()
+                        codec.start()
+                        encoder = codec
+                        inputSurface = surface
+                        encodedWidth = VIDEO_WIDTH
+                        encodedHeight = VIDEO_HEIGHT
+
+                        val preview = Preview.Builder()
+                            .setTargetRotation(Surface.ROTATION_0)
                             .build()
-                        analysis.setAnalyzer(cameraExecutor) { image -> analyze(image) }
+                        preview.setSurfaceProvider { request ->
+                            request.provideSurface(surface, cameraExecutor) { result ->
+                                Log.d(TAG, "surface conectada: ${result.resultCode}")
+                            }
+                        }
                         provider.unbindAll()
                         provider.bindToLifecycle(
                             lifecycleOwner,
                             CameraSelector.DEFAULT_BACK_CAMERA,
-                            analysis,
+                            preview,
                         )
-                        Log.i(TAG, "Cámara iniciada; esperando el primer frame para configurar el encoder")
+                        Thread({ encodeLoop(codec) }, "camzu-encoder").start()
+                        Log.i(TAG, "Cámara → Surface → encoder: ${VIDEO_WIDTH}x$VIDEO_HEIGHT")
                     } catch (e: Exception) {
-                        Log.e(TAG, "No se pudo iniciar la cámara", e)
+                        Log.e(TAG, "No se pudo iniciar la cámara/encoder", e)
                         stopStreaming()
                     }
                 },
                 ContextCompat.getMainExecutor(applicationContext),
             )
-        }
-    }
-
-    /** El encoder se crea con el tamaño real del primer frame de CameraX. */
-    private fun ensureEncoder(width: Int, height: Int): MediaCodec {
-        encoder?.let { return it }
-        synchronized(this) {
-            encoder?.let { return it }
-            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
-            format.setInteger(
-                MediaFormat.KEY_COLOR_FORMAT,
-                android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible,
-            )
-            format.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE_BPS)
-            format.setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
-            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            codec.start()
-            encodedWidth = width
-            encodedHeight = height
-            encoder = codec
-            Thread({ encodeLoop(codec) }, "camzu-encoder").start()
-            Log.i(TAG, "Encoder iniciado: ${width}x$height")
-            return codec
-        }
-    }
-
-    private fun analyze(image: androidx.camera.core.ImageProxy) {
-        try {
-            if (!running.get() || image.format != ImageFormat.YUV_420_888) {
-                image.close()
-                return
-            }
-            val codec = ensureEncoder(image.width, image.height)
-            lastFrameTimestampUs = image.imageInfo.timestamp / 1000L
-            val index = codec.dequeueInputBuffer(0)
-            if (index < 0) {
-                image.close()
-                return
-            }
-            val inputBuffer = codec.getInputBuffer(index) ?: run {
-                image.close()
-                return
-            }
-            inputBuffer.clear()
-            copyYuv(image, inputBuffer)
-            val size = image.width * image.height * 3 / 2
-            codec.queueInputBuffer(index, 0, size, image.imageInfo.timestamp / 1000L, 0)
-        } catch (e: Exception) {
-            Log.w(TAG, "Error alimentando el encoder", e)
-        } finally {
-            image.close()
-        }
-    }
-
-    private fun copyYuv(image: androidx.camera.core.ImageProxy, destination: ByteBuffer) {
-        val width = image.width
-        val height = image.height
-        val planes = image.planes
-        val chromaWidth = width / 2
-        val chromaHeight = height / 2
-        copyPlane(planes[0], destination, 0, width, height)
-        copyPlane(planes[1], destination, width * height, chromaWidth, chromaHeight)
-        copyPlane(planes[2], destination, width * height + chromaWidth * chromaHeight, chromaWidth, chromaHeight)
-    }
-
-    private fun copyPlane(
-        plane: androidx.camera.core.ImageProxy.PlaneProxy,
-        destination: ByteBuffer,
-        offset: Int,
-        width: Int,
-        height: Int,
-    ) {
-        val source = plane.buffer
-        val rowStride = plane.rowStride
-        val pixelStride = plane.pixelStride
-        val capacity = destination.capacity()
-        for (row in 0 until height) {
-            if (offset + row * width + width > capacity) break
-            if (pixelStride == 1) {
-                source.position(row * rowStride)
-                val line = ByteArray(width)
-                source.get(line)
-                destination.position(offset + row * width)
-                destination.put(line)
-            } else {
-                for (column in 0 until width) {
-                    destination.put(
-                        offset + row * width + column,
-                        source.get(row * rowStride + column * pixelStride),
-                    )
-                }
-            }
         }
     }
 
@@ -393,6 +334,9 @@ class StreamService : Service() {
                                 val data = ByteArray(info.size)
                                 buffer.get(data)
                                 val keyframe = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                                // Con Surface de entrada el PTS viene del sello de
+                                // tiempo de la cámara (mismo reloj que los Pong).
+                                lastFrameTimestampUs = info.presentationTimeUs
                                 sendVideoFrame(data, keyframe, info.presentationTimeUs)
                             }
                             codec.releaseOutputBuffer(index, false)
@@ -515,6 +459,8 @@ class StreamService : Service() {
         private const val ACK_TIMEOUT_MS = 3_000L
         private const val BITRATE_BPS = 2_000_000
         private const val FPS = 30
+        private const val VIDEO_WIDTH = 1280
+        private const val VIDEO_HEIGHT = 720
 
         fun start(context: Context, host: String, port: Int, token: ByteArray) {
             val intent = Intent(context, StreamService::class.java).apply {
