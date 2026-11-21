@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.camzu.app.data.SettingsStore
+import com.camzu.app.ui.CamzuTheme
 
 class SettingsActivity : ComponentActivity() {
 
@@ -51,8 +52,8 @@ class SettingsActivity : ComponentActivity() {
         val fpsValues = supportedFps(this)
 
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
+            CamzuTheme {
+                Surface(modifier = Modifier.fillMaxSize(), color = com.camzu.app.ui.CamzuColors.App) {
                     SettingsScreen(
                         sizes = sizes,
                         fpsValues = fpsValues,

@@ -55,6 +55,12 @@ pub enum ServerEvent {
         height: u32,
         fps: u32,
     },
+    /// Nombre que anuncia el teléfono en el Hello.
+    Device {
+        name: String,
+    },
+    /// Bitrate estimado en kbit/s a partir de los bytes recibidos.
+    Bitrate(u32),
     /// Latencia estimada extremo a extremo, calculada con el desfase de relojes
     /// de `Ping`/`Pong` y el PTS del frame.
     LatencyMs(u32),
@@ -283,6 +289,11 @@ async fn handle_connection(
     }
     busy.store(true, Ordering::Release);
     info!("teléfono conectado desde {peer}");
+    let _ = events
+        .send(ServerEvent::Device {
+            name: hello.name.clone(),
+        })
+        .await;
     let _ = events.send(ServerEvent::ClientConnected(peer)).await;
 
     // 2. Bucle de streaming.
@@ -293,6 +304,8 @@ async fn handle_connection(
     let mut waiting_idr = false;
     let mut last_keyframe_request = Instant::now() - KEYFRAME_COOLDOWN;
     let mut ping_id = 0u32;
+    let mut bitrate_start = Instant::now();
+    let mut bitrate_bytes = 0usize;
     let mut clock_offset_us: Option<i64> = None;
     let mut min_rtt_us = u64::MAX;
     let mut last_latency_report = Instant::now() - Duration::from_millis(500);
@@ -320,6 +333,15 @@ async fn handle_connection(
                     }
                 };
                 last_activity = Instant::now();
+                if let Some(len) = msg.video_frame_len() {
+                    bitrate_bytes += len;
+                }
+                if bitrate_start.elapsed() >= Duration::from_secs(1) {
+                    let kbps = (bitrate_bytes as u32 * 8) / 1000;
+                    let _ = events.send(ServerEvent::Bitrate(kbps)).await;
+                    bitrate_start = Instant::now();
+                    bitrate_bytes = 0;
+                }
                 debug!(
                     "recv {:?} seq={} flags={:#04x} len={}",
                     msg.message_type(),

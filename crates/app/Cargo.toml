@@ -14,10 +14,12 @@ base64 = "0.22"
 camzu-core = { version = "0.1.0", path = "../core" }
 if-addrs = "0.10"
 qrcode = "0.14"
+raw-window-handle = "0.6"
 slint.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
 
 [build-dependencies]
 slint-build.workspace = true

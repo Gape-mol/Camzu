@@ -664,11 +664,13 @@ dependencies = [
  "camzu-vcam-windows",
  "if-addrs",
  "qrcode",
+ "raw-window-handle",
  "slint",
  "slint-build",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4107,6 +4109,7 @@ dependencies = [
  "i-slint-renderer-software",
  "once_cell",
  "pin-weak",
+ "raw-window-handle",
  "slint-macros",
  "vtable",
 ]

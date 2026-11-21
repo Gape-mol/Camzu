@@ -34,6 +34,11 @@ Objetivo: elegir "PhoneCam" como webcam en Zoom, OBS o el navegador.
 - [ ] Conectar el decodificador con `LinuxVirtualCamera` (`@vcam`)
 - [ ] Documentar instalación de `v4l2loopback` (`@docs`)
 
+## Rediseño visual (Figma)
+- Aplicado el estilo del archivo de Figma de Camzu en ambas apps: paleta menta/rosa/amarillo/lavanda con tinta `#1F2B3D`, bordes gruesos, sombras duras, tipografías Pixelify Sans y Silkscreen, y mascota Mochi exportada desde el propio Figma.
+- Android: nav inferior (Inicio/Cámara/Ajustes), pantallas de inicio, escáner y transmisión con los chips y controles del diseño. Desktop: titlebar, sidebar, vistas Inicio/Transmisión/Ajustes y panel de métricas con barras segmentadas.
+- Controles aún no implementados (micrófono, batería, pausa, reduce ruido, etc.) se muestran solo como parte visual, a la espera de conectar su lógica.
+
 ## Hito 3: Emparejamiento y modo USB
 - [x] QR en el desktop con IP, puerto y token (`@ui`, `@protocol`)
   - Botón «Emparejar QR» (o `--pair` al arrancar) genera `camzu://pair?v=1&host=...&port=...&token=<base64url>`. Token de un solo uso: se rota al generar el QR y se invalida tras autenticar.

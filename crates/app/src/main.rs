@@ -114,8 +114,22 @@ fn pick_lan_ip() -> Option<Ipv4Addr> {
     candidates.into_iter().map(|(_, _, ip)| ip).next()
 }
 
+fn register_ui_fonts() {
+    let mut collection = slint::fontique_012::shared_collection();
+    let fonts: [&[u8]; 3] = [
+        include_bytes!("../assets/fonts/pixelify_sans.ttf"),
+        include_bytes!("../assets/fonts/silkscreen_regular.ttf"),
+        include_bytes!("../assets/fonts/silkscreen_bold.ttf"),
+    ];
+    for font in fonts {
+        let blob = slint::fontique_012::fontique::Blob::new(std::sync::Arc::new(font.to_vec()));
+        collection.register_fonts(blob, None);
+    }
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
+    register_ui_fonts();
     let args = parse_args()?;
     let token_explicit = args.token.is_some();
     let token = args.token.unwrap_or_else(generate_token);
@@ -197,6 +211,7 @@ fn main() -> Result<()> {
             handle,
             auto_pair: args.pair,
             rotate_token: !token_explicit,
+            usb: args.usb,
         },
     )
 }

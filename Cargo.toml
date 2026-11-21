@@ -10,7 +10,7 @@ license = "MIT"
 [workspace.dependencies]
 anyhow = "1"
 getrandom = "0.3"
-slint = "1"
+slint = { version = "1", features = ["raw-window-handle-06", "unstable-fontique-012"] }
 slint-build = "1"
 subtle = "2"
 thiserror = "2"
