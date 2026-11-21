@@ -1,0 +1,18 @@
+# Rust
+/target
+
+# Herramientas locales de desarrollo (FFmpeg, SDKs descargados)
+/.tools/
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+
+# IDE / SO
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

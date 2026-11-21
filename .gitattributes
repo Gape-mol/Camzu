@@ -1,0 +1,12 @@
+* text=auto eol=lf
+
+# Scripts de Windows conservan CRLF
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binarios
+*.png binary
+*.jpg binary
+*.ico binary
+*.jar binary

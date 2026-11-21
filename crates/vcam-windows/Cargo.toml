@@ -1,0 +1,13 @@
+[package]
+name = "camzu-vcam-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+camzu-core = { version = "0.1.0", path = "../core" }
+anyhow.workspace = true
+
+# Dependencias que solo se compilan en Windows:
+# [target.'cfg(windows)'.dependencies]
+# windows = { version = "0.58", features = ["Win32_Media_MediaFoundation"] }

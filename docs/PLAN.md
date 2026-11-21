@@ -1,0 +1,59 @@
+# Plan de desarrollo
+
+Estado: marca cada casilla al terminar. Trabaja **un hito a la vez**.
+Agente sugerido entre paréntesis.
+
+## Hito 0: Base del proyecto
+- [x] Workspace de Cargo con crates `core`, `app`, `vcam-linux`, `vcam-windows`
+- [x] `AGENTS.md`, agentes de opencode y este plan
+- [ ] Repo en Git, primer commit, `cargo build` y `cargo test` pasan
+- [x] CI básico en GitHub Actions: `fmt`, `clippy`, `test` en Linux y Windows (`@docs`)
+  - `.github/workflows/ci.yml`: matriz `ubuntu-latest` + `windows-latest` con `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` y `cargo test --workspace`. El `-D warnings` de clippy es también el chequeo de "cero warnings", sin job duplicado. Primera ejecución en GitHub pendiente de confirmar.
+
+## Hito 1: El teléfono transmite y el desktop lo ve
+Objetivo: abrir la app Android, y ver tu cámara en una ventana del PC.
+- [x] Diseñar protocolo v0: handshake + paquetes de video (`@protocol`)
+  - `docs/PROTOCOL.md` v0 cerrada: framing de 24 bytes, `Hello`/`HelloAck` con token de un solo uso, `VideoConfig`, `VideoFrame` (H.264 Annex-B), `Control::RequestKeyframe`, `Ping`/`Pong`, `Bye`; límites, timeouts, política de descarte y QR. Audio y control de cámara reservados para v1.
+- [ ] Proyecto Android: permisos, CameraX, vista previa local (`@android`)
+- [ ] Android: codificar H.264 con MediaCodec y enviarlo por TCP (`@android`)
+- [ ] Core: servidor TCP que recibe y parsea paquetes (`@rust-core`)
+- [ ] Core: decodificar H.264 a RGBA (`@rust-core`)
+- [ ] App: ventana Slint que muestra los frames (`@ui`)
+- [ ] Medir latencia extremo a extremo (objetivo: < 150 ms por WiFi)
+
+## Hito 2: Cámara virtual en Linux
+Objetivo: elegir "PhoneCam" como webcam en Zoom, OBS o el navegador.
+- [ ] Binario de prueba que envía un patrón de colores a v4l2loopback (`@vcam`)
+- [ ] Conectar el decodificador con `LinuxVirtualCamera` (`@vcam`)
+- [ ] Documentar instalación de `v4l2loopback` (`@docs`)
+
+## Hito 3: Emparejamiento y modo USB
+- [ ] QR en el desktop con IP, puerto y token (`@ui`, `@protocol`)
+- [ ] Escaneo de QR en Android (`@android`)
+- [ ] Modo USB con `adb reverse` (`@rust-core`)
+- [ ] Reconexión automática (`@rust-core`, `@android`)
+
+## Hito 4: Cámara virtual en Windows
+- [ ] Prototipo con `MFCreateVirtualCamera` (`@vcam`)
+- [ ] Integrarlo en la app detrás de `#[cfg(windows)]` (`@vcam`)
+- [ ] Probar en Teams, Zoom, OBS y el navegador
+
+## Hito 5: Micrófono
+- [ ] Protocolo: paquetes de audio (Opus) y sincronía A/V (`@protocol`)
+- [ ] Android: capturar y codificar audio (`@android`)
+- [ ] Linux: nodo virtual de PipeWire (`@vcam`)
+- [ ] Windows: salida hacia VB-Cable (`@vcam`)
+
+## Hito 6: Pulido de portafolio
+- [ ] Bandeja del sistema y arranque minimizado (`@ui`)
+- [ ] Panel de métricas: latencia, bitrate, fps (`@ui`)
+- [ ] Control remoto de cámara: zoom, lente, flash (`@protocol`, `@android`, `@ui`)
+- [ ] Decodificación por hardware (`@rust-core`)
+- [ ] README con GIF, diagrama y decisiones técnicas (`@docs`)
+- [ ] Instaladores y release en GitHub (`@docs`)
+- [ ] Revisión final de todo el código (`@reviewer`)
+
+## Criterios de "hecho" para cualquier tarea
+- Compila y los tests pasan (`cargo fmt`, `cargo clippy`, `cargo test`).
+- Probado manualmente con el flujo real cuando aplica.
+- Documentación actualizada si cambió algo visible.

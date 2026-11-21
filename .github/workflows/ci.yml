@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Un push nuevo cancela las ejecuciones anteriores de la misma rama.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Backtrace completo si un test falla.
+  RUST_BACKTRACE: 1
+
+jobs:
+  checks:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      # No cancelar Windows si Linux falla: interesa ver el resultado de ambos.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Instala rustup con el canal stable y los componentes que usa el repo.
+      # rust-toolchain.toml fija el mismo canal, así que CI y local coinciden.
+      - name: Instalar toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      # Cachea ~/.cargo (registry, git, bin) y target/.
+      # La clave incluye OS y Cargo.lock, así que Linux y Windows no comparten artefactos.
+      - name: Cache de Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Formato (cargo fmt)
+        run: cargo fmt --all -- --check
+
+      # Este paso es también el chequeo de "cero warnings": con `-D warnings`
+      # cualquier warning de rustc o clippy se convierte en error y rompe el job.
+      # No hace falta un job extra que vuelva a ejecutar clippy.
+      - name: Lints (cargo clippy)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests (cargo test)
+        run: cargo test --workspace --locked
