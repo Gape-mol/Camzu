@@ -6,6 +6,9 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+ffmpeg = { package = "ffmpeg-next", version = "9.1", features = ["software-scaling"] }
+getrandom.workspace = true
+subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

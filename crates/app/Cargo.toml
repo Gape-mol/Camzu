@@ -11,9 +11,13 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 camzu-core = { version = "0.1.0", path = "../core" }
+slint.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true
 
 # slint = "1"
 # tray-icon = "0.19"

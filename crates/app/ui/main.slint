@@ -1,0 +1,96 @@
+import { Button } from "std-widgets.slint";
+
+export component App inherits Window {
+    in property <string> status-text: "Esperando conexión";
+    in property <bool> connected: false;
+    in property <bool> has-frame: false;
+    in property <image> frame;
+    in property <string> resolution: "—";
+    in property <string> fps: "—";
+    in property <string> latency: "—";
+
+    callback request-keyframe();
+
+    title: "Camzu";
+    width: 900px;
+    height: 600px;
+    background: #11141a;
+
+    VerticalLayout {
+        padding: 18px;
+        spacing: 14px;
+
+        // Cabecera
+        HorizontalLayout {
+            spacing: 12px;
+            height: 42px;
+            Rectangle {
+                width: 12px;
+                height: 12px;
+                border-radius: 6px;
+                background: root.connected ? #34d399 : #f59e0b;
+                VerticalLayout { alignment: center; }
+            }
+            Text {
+                text: "Camzu";
+                font-size: 22px;
+                font-weight: 700;
+                color: #f8fafc;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.status-text;
+                font-size: 13px;
+                color: #94a3b8;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+            }
+        }
+
+        // Vídeo
+        Rectangle {
+            border-radius: 10px;
+            background: #05070b;
+            border-width: 1px;
+            border-color: #253044;
+            clip: true;
+            VerticalLayout {
+                Image {
+                    source: root.frame;
+                    visible: root.has-frame;
+                    width: 100%;
+                    height: 100%;
+                    image-fit: contain;
+                }
+                Text {
+                    text: "Esperando al teléfono…";
+                    color: #64748b;
+                    font-size: 16px;
+                    visible: !root.has-frame;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Pie con métricas y acción
+        HorizontalLayout {
+            spacing: 10px;
+            height: 46px;
+            Text { text: "Resolución"; color: #64748b; font-size: 12px; vertical-alignment: center; }
+            Text { text: root.resolution; color: #e2e8f0; font-size: 13px; vertical-alignment: center; }
+            Text { text: "│"; color: #334155; vertical-alignment: center; }
+            Text { text: "FPS"; color: #64748b; font-size: 12px; vertical-alignment: center; }
+            Text { text: root.fps; color: #e2e8f0; font-size: 13px; vertical-alignment: center; }
+            Text { text: "│"; color: #334155; vertical-alignment: center; }
+            Text { text: "Latencia"; color: #64748b; font-size: 12px; vertical-alignment: center; }
+            Text { text: root.latency; color: #e2e8f0; font-size: 13px; vertical-alignment: center; }
+            Button {
+                text: "Pedir keyframe";
+                enabled: root.connected;
+                width: 150px;
+                clicked => { root.request-keyframe(); }
+            }
+        }
+    }
+}

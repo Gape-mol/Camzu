@@ -6,7 +6,7 @@ Agente sugerido entre paréntesis.
 ## Hito 0: Base del proyecto
 - [x] Workspace de Cargo con crates `core`, `app`, `vcam-linux`, `vcam-windows`
 - [x] `AGENTS.md`, agentes de opencode y este plan
-- [ ] Repo en Git, primer commit, `cargo build` y `cargo test` pasan
+- [x] Repo en Git, primer commit, `cargo build` y `cargo test` pasan
 - [x] CI básico en GitHub Actions: `fmt`, `clippy`, `test` en Linux y Windows (`@docs`)
   - `.github/workflows/ci.yml`: matriz `ubuntu-latest` + `windows-latest` con `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` y `cargo test --workspace`. El `-D warnings` de clippy es también el chequeo de "cero warnings", sin job duplicado. Primera ejecución en GitHub pendiente de confirmar.
 
@@ -14,11 +14,15 @@ Agente sugerido entre paréntesis.
 Objetivo: abrir la app Android, y ver tu cámara en una ventana del PC.
 - [x] Diseñar protocolo v0: handshake + paquetes de video (`@protocol`)
   - `docs/PROTOCOL.md` v0 cerrada: framing de 24 bytes, `Hello`/`HelloAck` con token de un solo uso, `VideoConfig`, `VideoFrame` (H.264 Annex-B), `Control::RequestKeyframe`, `Ping`/`Pong`, `Bye`; límites, timeouts, política de descarte y QR. Audio y control de cámara reservados para v1.
-- [ ] Proyecto Android: permisos, CameraX, vista previa local (`@android`)
+- [x] Proyecto Android: permisos, CameraX, vista previa local (`@android`)
+  - `android/`: Compose + CameraX (`Preview` + `ImageAnalysis` preparada), permisos y `StreamService` (esqueleto). `./gradlew assembleDebug` comprobado.
 - [ ] Android: codificar H.264 con MediaCodec y enviarlo por TCP (`@android`)
-- [ ] Core: servidor TCP que recibe y parsea paquetes (`@rust-core`)
-- [ ] Core: decodificar H.264 a RGBA (`@rust-core`)
-- [ ] App: ventana Slint que muestra los frames (`@ui`)
+- [x] Core: servidor TCP que recibe y parsea paquetes (`@rust-core`)
+  - `protocol.rs` (framing, validación, mensajes y tests), `server.rs` (handshake, token, Ping/Pong, Bye, huecos de seq).
+- [x] Core: decodificar H.264 a RGBA (`@rust-core`)
+  - `decode.rs` con `ffmpeg-next` 8.1 + swscale; test `server_e2e.rs` con stream H.264 real → RGBA.
+- [x] App: ventana Slint que muestra los frames (`@ui`)
+  - `crates/app/ui/main.slint`, panel de estado y métricas; token/puerto por CLI.
 - [ ] Medir latencia extremo a extremo (objetivo: < 150 ms por WiFi)
 
 ## Hito 2: Cámara virtual en Linux

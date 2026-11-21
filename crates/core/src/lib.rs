@@ -1,3 +1,12 @@
+//! Núcleo del desktop de Camzu: protocolo, red, decodificación y trait de
+//! cámara virtual. Este crate debe compilar en cualquier sistema operativo.
+
+pub mod decode;
+pub mod protocol;
+pub mod server;
+
+pub use protocol::generate_token;
+
 pub struct Frame {
     pub width: u32,
     pub height: u32,

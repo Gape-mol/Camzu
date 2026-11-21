@@ -84,11 +84,11 @@ paquete en el camino caliente.
    abrupta (§13.2).
 2. Validar en este orden y abortar sin reservar memoria:
    - `magic == "CZ"`, si no ⇒ cerrar sin respuesta (tráfico ajeno al protocolo).
-   - `version == 0`, si no ⇒ `HelloAck(version_unsupported)` si el mensaje era `Hello`,
-     `Bye(protocol_error)` en cualquier otro caso, y cerrar.
-   - `type` conocido (§4.1), si no ⇒ `Bye(unknown_type)` y cerrar.
-   - `reserved == 0` y `header_len ∈ [24, 64]`, si no ⇒ `Bye(protocol_error)` y cerrar.
-   - `payload_len` ≤ límite **del tipo** (§3.3), si no ⇒ `Bye(payload_too_large)` y cerrar
+   - `version == 0`, si no ⇒ `HelloAck(VERSION_UNSUPPORTED)` si el mensaje era `Hello`,
+     `Bye(PROTOCOL_ERROR)` en cualquier otro caso, y cerrar.
+   - `type` conocido (§4.1), si no ⇒ `Bye(UNKNOWN_TYPE)` y cerrar.
+   - `reserved == 0` y `header_len ∈ [24, 64]`, si no ⇒ `Bye(PROTOCOL_ERROR)` y cerrar.
+   - `payload_len` ≤ límite **del tipo** (§3.3), si no ⇒ `Bye(PAYLOAD_TOO_LARGE)` y cerrar
      **antes** de leer el payload.
 3. Si `header_len > 24`, leer y **descartar** los `header_len - 24` bytes extra (extensibilidad
    futura de la cabecera). No interpretarlos.
@@ -113,15 +113,16 @@ paquete en el camino caliente.
 mayor se trata como ataque (intento de agotar memoria) y se cierra la conexión.
 
 ### 3.4 `seq`
-Contador de 32 bits que el emisor incrementa **en 1 por cada mensaje enviado**, en orden, con
-vuelta a 0 tras `0xFFFF_FFFF`. El primer mensaje de cada conexión TCP (`Hello`) usa `seq = 0`.
+Contador de 32 bits que el emisor incrementa **en 1 por cada mensaje de su dirección**, con vuelta
+a 0 tras `0xFFFF_FFFF`.
 
 - El emisor asigna el `seq` **cuando el frame sale del encoder**, antes de decidir si lo
   encola. Si lo descarta por congestión (§14.4), ese número **se consume igual**: el hueco es
   la señal de "aquí se perdió algo".
 - El receptor cuenta los huecos. En TCP un hueco **solo** puede significar descarte en el
   emisor, y un hueco implica cadena rota ⇒ §9.4.
-- Cada dirección es independiente: teléfono y desktop llevan su propio contador.
+- `seq` es **por dirección**: el teléfono empieza en `0` con su `Hello`; el desktop empieza en
+  `0` con su `HelloAck`. Son contadores independientes.
 
 ### 3.5 `timestamp_us`
 Microsegundos del **reloj monotónico del emisor**: `CLOCK_MONOTONIC` en el desktop,
@@ -193,7 +194,7 @@ fallar (para no romper la extensibilidad).
 ```
 
 - `STREAMING` empieza en cuanto el teléfono envía el primer `VideoConfig` + primer `VideoFrame`
-  con `KEYFRAME` tras un `HelloAck(ok)`.
+  con `KEYFRAME` tras un `HelloAck(OK)`.
 - Cualquier fallo de parseo, timeout o `Bye` lleva a `CLOSED` (cerrar el socket y, en el
   cliente, programar reintento §13.4).
 
@@ -243,10 +244,10 @@ Teléfono (cliente)                                   Desktop (servidor, :52183)
 - El servidor MUST recibir el `Hello` en **5 s** desde el `accept`; si no, cerrar.
 - El cliente MUST recibir `HelloAck` en **3 s** desde el envío del `Hello`; si no, cerrar y
   reintentar (§13.4).
-- Solo se acepta **un** `Hello` por conexión. Un segundo `Hello` ⇒ `Bye(protocol_error)`.
-- Antes de `HelloAck(ok)` ningún otro tipo de mensaje es válido ⇒ `Bye(protocol_error)`.
+- Solo se acepta **un** `Hello` por conexión. Un segundo `Hello` ⇒ `Bye(PROTOCOL_ERROR)`.
+- Antes de `HelloAck(OK)` ningún otro tipo de mensaje es válido ⇒ `Bye(PROTOCOL_ERROR)`.
 - **Negociación de versión:** el servidor elige `v = min(server_max, client_max)`. Si
-  `v < max(server_min, client_min)`, no hay intersección ⇒ `HelloAck(version_unsupported)` y cerrar.
+  `v < max(server_min, client_min)`, no hay intersección ⇒ `HelloAck(VERSION_UNSUPPORTED)` y cerrar.
   En v0 todo vale `0`, así que `v` es siempre `0`.
 - La cabecera de `Hello` y `HelloAck` **nunca cambia de formato entre versiones**: es la única
   forma de negociar con un par de versión desconocida.
@@ -403,7 +404,7 @@ orden del stream (TCP garantiza el orden, no se necesita `config_id`).
 | — | `pps` | bytes | `pps_len` | PPS **sin** start code; el byte de cabecera NAL (`0x68`) se conserva |
 
 Payload total: `20 + sps_len + pps_len`. Límite: 4096. Exactamente **un** SPS y **un** PPS en
-v0; un PPS adicional ⇒ `Bye(protocol_error)`.
+v0; un PPS adicional ⇒ `Bye(PROTOCOL_ERROR)`.
 
 `rotation_deg` existe para el futuro, pero en v0 el teléfono **pre-rota**: configura el encoder
 con `width`/`height` ya orientados como se ve en pantalla y manda `rotation_deg = 0`. Toda la
@@ -488,13 +489,15 @@ y de un frame intermedio:
 Keyframe de 1200 bytes (`0x04B0`), `seq = 5`:
 
 ```
-43 5A 00 04 01 00 18 00 05 00 00 00 <timestamp_us: 8 bytes> B0 04 00 00
-         │  │  │  │  │     └ seq = 5
-         │  │  │  │  └ header_len 24
-         │  │  │  └ reserved 0
-         │  │  └ flags 0x01 = KEYFRAME
-         │  └ type 0x04 = VideoFrame
-         └ version 0
+43 5A              magic "CZ"
+00                 version 0
+04                 type VideoFrame
+01                 flags = KEYFRAME
+00                 reserved
+18 00              header_len 24
+05 00 00 00        seq 5
+00 00 00 00 00 00 00 00   timestamp_us (aquí: 0, se abrevia)
+B0 04 00 00        payload_len 1200 (= 0x04B0)
 ```
 
 ### 9.3 Política de keyframes (emisor)
@@ -601,7 +604,7 @@ Reglas:
 
 ### 11.3 Silencio
 Si un extremo no recibe **ningún** mensaje durante **10 s**, considera la conexión muerta, envía
-`Bye(reason = timeout)` (mejor esfuerzo, con 500 ms de plazo) y cierra.
+`Bye(TIMEOUT)` (mejor esfuerzo, con 500 ms de plazo) y cierra.
 
 ---
 
@@ -626,10 +629,11 @@ Si un extremo no recibe **ningún** mensaje durante **10 s**, considera la conex
 | 3 | `PROTOCOL_ERROR` | ambos | Mensaje inválido; se cierra |
 | 4 | `UNKNOWN_TYPE` | ambos | Tipo de mensaje desconocido |
 | 5 | `PAYLOAD_TOO_LARGE` | ambos | Longitud por encima del límite del tipo |
-| 6 | `AUTH_FAILED` | servidor | Token inválido (tras `HelloAck`) |
+| 6 | `AUTH_FAILED` | servidor | Cierre por autenticación cuando ya no cabe usar `HelloAck` (reservado, poco frecuente) |
 | 7 | `CAMERA_ERROR` | teléfono | El encoder o la cámara fallaron |
 | 8 | `SHUTDOWN` | servidor | El desktop se está cerrando |
 | 9 | `REPLACED` | servidor | Otra conexión tomó el relevo (reconexión con `resume`) |
+| 10 | `INTERNAL` | ambos | Fallo interno no recuperable (memoria, IO inesperada) |
 
 Tras enviar `Bye`, el emisor cierra el socket (half-close de escritura y `close` al cabo de
 500 ms). El receptor de un `Bye` MUST cerrar sin responder otro `Bye`.
@@ -656,14 +660,13 @@ errores de decodificación, `RTT` p50/p95 y latencia estimada extremo a extremo
   el primer frame tras `VideoConfig`).
 
 ### 13.3 Reanudación sin QR
-- `HelloAck(ok)` entrega `session_id` + `resume_token` (32 bytes aleatorios, distintos del token
+- `HelloAck(OK)` entrega `session_id` + `resume_token` (32 bytes aleatorios, distintos del token
   de emparejamiento).
 - El cliente los guarda **en memoria** (no en disco; v0 no recuerda dispositivos entre reinicios).
   Al reconectar usa `auth_method = 1` con ambos.
-- El servidor acepta la reanudación si: la sesión existe, el `resume_token` coincide (comparación
-  en tiempo constante), no han pasado más de **60 s** desde la desconexión y no se ha emitido ya
-  un `resume_token` nuevo para esa sesión. **Cada reanudación rota el token**: el antiguo deja de
-  valer.
+- El servidor acepta la reanudación si: la sesión existe, el `resume_token` presentado es el
+  vigente (comparación en tiempo constante) y no han pasado más de **60 s** desde la desconexión.
+  **Cada reanudación rota el token**: el servidor emite uno nuevo y el anterior deja de valer.
 - Si la reanudación es válida pero el socket anterior sigue medio vivo, el servidor lo cierra con
   `Bye(REPLACED)` y toma el nuevo (evita que un socket zombi bloquee `BUSY`).
 - Si falla ⇒ `HelloAck(NEED_PAIRING)` y el teléfono pide escanear el QR.
@@ -716,9 +719,10 @@ Reglas:
 ### 14.2 Emisor (Android)
 1. **Nunca bloquear el hilo del encoder.** Un hilo escritor dedicado consume de un canal
    acotado a **capacidad 1** (`try_send`); si está lleno, se aplica §14.4.
-2. **Un `write_all` por mensaje**, socket con `TCP_NODELAY` (Nagle añade hasta 40 ms). Buffer de
-   escritura explícito del tamaño exacto del mensaje: cabecera y payload en el mismo buffer para
-   no hacer dos syscalls (opcional pero recomendado: reduce jitter).
+2. **Un `write_all` por mensaje**, socket con `TCP_NODELAY` (Nagle añade hasta 40 ms). Si el
+   runtime permite *scatter-gather* (`writev`), enviar cabecera y payload en una sola llamada;
+   si no, dos `write` consecutivos: con `TCP_NODELAY` el segundo sale de inmediato y no añade
+   un segmento de espera. Evitar copiar un frame entero solo para unir cabecera y payload.
 3. **No agrupar** varios frames en una escritura ni dormir entre frames: el ritmo lo marca el
    encoder.
 4. **Timeout de escritura de 500 ms** (`SO_SNDTIMEO`). Si se supera, el enlace está atascado:
@@ -769,24 +773,24 @@ como último recurso, de calidad. Es exactamente el intercambio que se quiere en
 | `Hello` no llega en 5 s | timeout | servidor | cerrar, sin `Bye` |
 | `HelloAck` no llega en 3 s | timeout | cliente | cerrar y reintentar |
 | Magic incorrecto | parseo | ambos | cerrar sin respuesta (no es este protocolo) |
-| `version` ≠ 0 | parseo | servidor/cliente | `Bye(protocol_error)`; en `Hello`, `HelloAck(version_unsupported)` |
-| `type` desconocido | parseo | ambos | `Bye(unknown_type)` y cerrar |
-| `header_len` fuera de `[24, 64]` | parseo | ambos | `Bye(protocol_error)` y cerrar |
-| `payload_len` > límite del tipo | cabecera | ambos | `Bye(payload_too_large)` y cerrar **antes** de leer el payload |
-| Payload exacto pero campos internos incoherentes (width impar, fps 0, sps_len desbordado) | parseo del payload | ambos | `Bye(protocol_error)` |
-| Token inválido / caducado / usado | verificación | servidor | `HelloAck(invalid_token)` y cerrar |
-| 6.º fallo de token de la misma IP en 60 s | contador | servidor | `HelloAck(rate_limited)` y cerrar |
-| Segundo cliente con la sesión activa | `Hello` nuevo | servidor | `HelloAck(busy)`, salvo reanudación válida ⇒ `Bye(REPLACED)` al viejo |
-| `VideoFrame` antes de `VideoConfig` | orden | servidor | `Bye(protocol_error)` |
+| `version` ≠ 0 | parseo | servidor/cliente | `Bye(PROTOCOL_ERROR)`; en `Hello`, `HelloAck(VERSION_UNSUPPORTED)` |
+| `type` desconocido | parseo | ambos | `Bye(UNKNOWN_TYPE)` y cerrar |
+| `header_len` fuera de `[24, 64]` | parseo | ambos | `Bye(PROTOCOL_ERROR)` y cerrar |
+| `payload_len` > límite del tipo | cabecera | ambos | `Bye(PAYLOAD_TOO_LARGE)` y cerrar **antes** de leer el payload |
+| Payload exacto pero campos internos incoherentes (width impar, fps 0, sps_len desbordado) | parseo del payload | ambos | `Bye(PROTOCOL_ERROR)` |
+| Token inválido / caducado / usado | verificación | servidor | `HelloAck(INVALID_TOKEN)` y cerrar |
+| 6.º fallo de token de la misma IP en 60 s | contador | servidor | `HelloAck(RATE_LIMITED)` y cerrar |
+| Segundo cliente con la sesión activa | `Hello` nuevo | servidor | `HelloAck(BUSY)`, salvo reanudación válida ⇒ `Bye(REPLACED)` al viejo |
+| `VideoFrame` antes de `VideoConfig` | orden | servidor | `Bye(PROTOCOL_ERROR)` |
 | Escritura bloqueada > 500 ms | `SO_SNDTIMEO` | ambos | cerrar (en el cliente: backoff) |
-| Silencio > 10 s | temporizador | ambos | `Bye(timeout)` y cerrar |
+| Silencio > 10 s | temporizador | ambos | `Bye(TIMEOUT)` y cerrar |
 | Sin IDR decodificable > 2 s | decodificador | servidor | `Control(RequestKeyframe)` (con límite) |
 | Hueco de `seq` | contador | servidor | descartar non-IDR hasta el IDR, contar en métricas |
 | `op` de control desconocida | parseo | ambos | responder `Control(RESPONSE, status = 1)`, **no** cerrar |
 | Respuesta de control no llega en 2 s | timeout | ambos | marcar fallida, seguir |
 | `Pong` con `ping_id` desconocido | verificación | ambos | descartar |
-| Cámara o encoder fallan | callback de error | teléfono | `Bye(camera_error)` y detener el servicio |
-| Fin de memoria al reservar payload | asignación | ambos | `Bye(internal)` y cerrar (nunca `abort`) |
+| Cámara o encoder fallan | callback de error | teléfono | `Bye(CAMERA_ERROR)` y detener el servicio |
+| Fin de memoria al reservar payload | asignación | ambos | `Bye(INTERNAL)` y cerrar (nunca `abort`) |
 
 ---
 
@@ -852,6 +856,8 @@ MAX_CONTROL        = 4096
 MAX_HELLO          = 512
 MAX_HELLO_ACK      = 512
 MAX_BYE            = 256
+MAX_PING           = 32
+MAX_PONG           = 32
 DEFAULT_PORT       = 52183
 TOKEN_LEN          = 32
 DEVICE_NAME_MAX    = 64

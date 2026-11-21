@@ -46,6 +46,33 @@ jobs:
       - name: Cache de Cargo
         uses: Swatinem/rust-cache@v2
 
+      # ffmpeg-next enlaza contra FFmpeg y usa bindgen (libclang) en build.rs.
+      - name: Dependencias nativas (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang libclang-dev \
+            libavcodec-dev libavformat-dev libavutil-dev libavdevice-dev \
+            libavfilter-dev libswscale-dev libswresample-dev
+
+      - name: Dependencias nativas (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $asset = 'ffmpeg-n8.1.3-39-g660b5aa7db-win64-gpl-shared-8.1.zip'
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-20-12-40/$asset"
+          curl.exe -L --fail -o ffmpeg.zip $url
+          if ($LASTEXITCODE -ne 0) { throw 'No se pudo descargar FFmpeg' }
+          Expand-Archive ffmpeg.zip -DestinationPath .
+          $dir = (Get-ChildItem -Directory -Filter 'ffmpeg-n8.1-*' | Select-Object -First 1).FullName
+          if (-not $dir) { throw 'No se encontró el directorio de FFmpeg' }
+          "FFMPEG_DIR=$dir" >> $env:GITHUB_ENV
+          "$dir\bin" >> $env:GITHUB_PATH
+          if (-not (Test-Path 'C:\Program Files\LLVM\bin\libclang.dll')) {
+            choco install llvm --no-progress -y
+          }
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
+
       - name: Formato (cargo fmt)
         run: cargo fmt --all -- --check
 
