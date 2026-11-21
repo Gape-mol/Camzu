@@ -51,6 +51,9 @@ pub fn run(frames: mpsc::Receiver<Frame>, events: mpsc::Receiver<ServerEvent>) -
                         ServerEvent::DecodeError(err) => {
                             ui.set_status_text(format!("Error de vídeo: {err}").into());
                         }
+                        ServerEvent::LatencyMs(ms) => {
+                            ui.set_latency(format!("{ms} ms").into());
+                        }
                     }
                 }
             }

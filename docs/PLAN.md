@@ -25,6 +25,7 @@ Objetivo: abrir la app Android, y ver tu cámara en una ventana del PC.
 - [x] App: ventana Slint que muestra los frames (`@ui`)
   - `crates/app/ui/main.slint`, panel de estado y métricas; token/puerto por CLI.
 - [ ] Medir latencia extremo a extremo (objetivo: < 150 ms por WiFi)
+  - Estimación implementada con `Ping`/`Pong` (offset de reloj) + PTS, mostrada en el panel. Falta validar el objetivo con el teléfono por WiFi.
 
 ## Hito 2: Cámara virtual en Linux
 Objetivo: elegir "PhoneCam" como webcam en Zoom, OBS o el navegador.

@@ -45,8 +45,13 @@ pub struct ServerConfig {
 pub enum ServerEvent {
     Listening(SocketAddr),
     ClientConnected(SocketAddr),
-    ClientDisconnected { reason: String },
+    ClientDisconnected {
+        reason: String,
+    },
     DecodeError(String),
+    /// Latencia estimada extremo a extremo, calculada con el desfase de relojes
+    /// de `Ping`/`Pong` y el PTS del frame.
+    LatencyMs(u32),
 }
 
 #[derive(Debug, Clone)]
@@ -249,6 +254,9 @@ async fn handle_connection(
     let mut waiting_idr = false;
     let mut last_keyframe_request = Instant::now() - KEYFRAME_COOLDOWN;
     let mut ping_id = 0u32;
+    let mut clock_offset_us: Option<i64> = None;
+    let mut min_rtt_us = u64::MAX;
+    let mut last_latency_report = Instant::now() - Duration::from_millis(500);
     let mut last_activity = Instant::now();
     let mut ping_interval = time::interval(PING_INTERVAL);
     ping_interval.tick().await; // el primer tick es inmediato
@@ -338,6 +346,17 @@ async fn handle_connection(
                                 if is_keyframe {
                                     waiting_idr = false;
                                 }
+                                if let Some(offset) = clock_offset_us {
+                                    let now = monotonic_us() as i64;
+                                    let capture = msg.timestamp_us as i64 - offset;
+                                    let latency_us = (now - capture).clamp(0, 60_000_000);
+                                    if last_latency_report.elapsed() >= Duration::from_millis(500) {
+                                        last_latency_report = Instant::now();
+                                        let _ = events
+                                            .send(ServerEvent::LatencyMs((latency_us / 1000) as u32))
+                                            .await;
+                                    }
+                                }
                                 // La UI es la única que puede ir lenta: si el canal
                                 // está lleno, descartamos el frame decodificado.
                                 if let Err(mpsc::error::TrySendError::Full(dropped)) =
@@ -369,7 +388,25 @@ async fn handle_connection(
                         outgoing_seq = outgoing_seq.wrapping_add(1);
                         write_message(&mut writer, &pong).await?;
                     }
-                    Payload::Pong(_) => {}
+                    Payload::Pong(p) => {
+                        // §11.2: t0 y t2 son del reloj del desktop; t1 (recv_time_us)
+                        // es del teléfono. offset ≈ t1 - (t0 + t2)/2.
+                        let t0 = p.echo_time_us;
+                        let t1 = p.recv_time_us;
+                        let t2 = monotonic_us();
+                        let rtt = t2.saturating_sub(t0);
+                        if rtt > 0 && rtt < min_rtt_us {
+                            min_rtt_us = rtt;
+                        }
+                        if rtt <= min_rtt_us.saturating_mul(3) {
+                            let sample = t1 as i64 - ((t0 as i128 + t2 as i128) / 2) as i64;
+                            let smoothed = match clock_offset_us {
+                                None => sample,
+                                Some(previous) => previous + (sample - previous) / 10,
+                            };
+                            clock_offset_us = Some(smoothed);
+                        }
+                    }
                     Payload::Control(c) => {
                         // Respuestas a nuestros RequestKeyframe y operaciones
                         // desconocidas (forward compatibility, §10.3).
