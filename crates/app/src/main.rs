@@ -20,7 +20,6 @@ struct Args {
     token: Option<[u8; 32]>,
     host: Option<Ipv4Addr>,
     usb: bool,
-    pair: bool,
 }
 
 fn parse_args() -> Result<Args> {
@@ -30,7 +29,6 @@ fn parse_args() -> Result<Args> {
         token: None,
         host: None,
         usb: false,
-        pair: false,
     };
     let mut i = 0;
     while i < args.len() {
@@ -66,11 +64,10 @@ fn parse_args() -> Result<Args> {
                 );
             }
             "--usb" => result.usb = true,
-            "--pair" => result.pair = true,
+            // Compatibilidad con comandos antiguos; ahora el QR se genera al iniciar.
+            "--pair" => {}
             "--help" | "-h" => {
-                println!(
-                    "Uso: Camzu [--port 52183] [--token <64 hex>] [--host <IP LAN>] [--usb] [--pair]"
-                );
+                println!("Uso: Camzu [--port 52183] [--token <64 hex>] [--host <IP LAN>] [--usb]");
                 std::process::exit(0);
             }
             other => bail!("argumento desconocido: {other}"),
@@ -149,7 +146,7 @@ fn main() -> Result<()> {
     let address = SocketAddr::from((bind_ip, args.port));
 
     info!(
-        "pulsa «Emparejar QR» para mostrar el código con IP {host}:{}",
+        "El QR de emparejamiento se genera al iniciar con IP {host}:{}",
         args.port
     );
     info!("token inicial (se rota al generar el QR): {}", hex(&token));
@@ -209,7 +206,6 @@ fn main() -> Result<()> {
             host: host.to_string(),
             port: args.port,
             handle,
-            auto_pair: args.pair,
             rotate_token: !token_explicit,
             usb: args.usb,
         },

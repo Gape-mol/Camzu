@@ -14,8 +14,9 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use tracing::debug;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetWindowLongPtrW, HWND_TOP, SW_MAXIMIZE, SW_MINIMIZE, SWP_FRAMECHANGED, SWP_NOMOVE,
-    SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_CAPTION,
+    GWL_STYLE, GetWindowLongPtrW, HWND_TOP, IsZoomed, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    WS_CAPTION,
 };
 
 slint::include_modules!();
@@ -24,7 +25,6 @@ pub struct UiContext {
     pub host: String,
     pub port: u16,
     pub handle: ServerHandle,
-    pub auto_pair: bool,
     pub rotate_token: bool,
     pub usb: bool,
 }
@@ -60,6 +60,26 @@ fn hide_native_titlebar(window: &slint::Window) {
     }
 }
 
+/// Código corto «ABC-DEF» para mostrar bajo el QR (el token completo viaja solo dentro del QR).
+fn short_code(uri: &str) -> String {
+    let token = uri.rsplit("token=").next().unwrap_or_default();
+    let letters: Vec<char> = token
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(6)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if letters.len() < 6 {
+        return letters.into_iter().collect();
+    }
+    let (left, right) = letters.split_at(3);
+    format!(
+        "{}-{}",
+        left.iter().collect::<String>(),
+        right.iter().collect::<String>()
+    )
+}
+
 fn generate_pairing(
     ui: slint::Weak<App>,
     handle: ServerHandle,
@@ -78,7 +98,7 @@ fn generate_pairing(
             Ok(image) => {
                 tracing::info!("QR de emparejamiento: {uri}");
                 if let Some(ui) = ui.upgrade() {
-                    let token_text = uri.rsplit("token=").next().unwrap_or_default().to_string();
+                    let token_text = short_code(&uri);
                     ui.set_qr_image(image);
                     ui.set_pair_uri(uri.into());
                     ui.set_pair_token(token_text.into());
@@ -114,6 +134,10 @@ pub fn run(
     let ui = app.as_weak();
     let frames_for_timer = Arc::clone(&frames);
     let events_for_timer = Arc::clone(&events);
+    let pairing_handle = ctx.handle.clone();
+    let pairing_host = ctx.host.clone();
+    let pairing_port = ctx.port;
+    let mut paired_once = false;
     let mut star_progress = 0.0f32;
     let mut titlebar_hidden = false;
 
@@ -142,6 +166,7 @@ pub fn run(
                             ui.set_status_text(format!("Escuchando en {addr}").into());
                         }
                         ServerEvent::ClientConnected(_) => {
+                            paired_once = true;
                             ui.set_connected(true);
                             ui.set_status_text("Teléfono conectado".into());
                         }
@@ -149,12 +174,22 @@ pub fn run(
                             ui.set_connected(false);
                             ui.set_status_text(format!("Desconectado: {reason}").into());
                             ui.set_has_frame(false);
+                            if paired_once {
+                                paired_once = false;
+                                generate_pairing(
+                                    ui.as_weak(),
+                                    pairing_handle.clone(),
+                                    pairing_host.clone(),
+                                    pairing_port,
+                                    true,
+                                );
+                            }
                         }
                         ServerEvent::DecodeError(err) => {
                             ui.set_status_text(format!("Error de vídeo: {err}").into());
                         }
                         ServerEvent::VideoConfig { width, height, fps } => {
-                            ui.set_resolution(format!("{width}×{height}").into());
+                            ui.set_resolution(format!("{width}x{height}").into());
                             ui.set_source_fps(fps.to_string().into());
                             ui.set_fps_value(fps as i32);
                         }
@@ -186,7 +221,7 @@ pub fn run(
                     );
                     ui.set_frame(Image::from_rgba8(buffer));
                     ui.set_has_frame(true);
-                    ui.set_resolution(format!("{width}×{height}").into());
+                    ui.set_resolution(format!("{width}x{height}").into());
 
                     if let Ok(mut counter) = counter_for_timer.lock() {
                         counter.0 += 1;
@@ -204,35 +239,13 @@ pub fn run(
         },
     );
 
-    let app_weak = app.as_weak();
-    app.on_request_keyframe(move || {
-        debug!("keyframe solicitado desde la UI (se aplicará en el próximo stream)");
-        let _ = app_weak;
-    });
-
-    let pair_ui = app.as_weak();
-    let handle = ctx.handle.clone();
-    let host = ctx.host.clone();
-    let port = ctx.port;
-    let rotate = ctx.rotate_token;
-    app.on_pair(move || {
-        generate_pairing(pair_ui.clone(), handle.clone(), host.clone(), port, rotate);
-    });
-    let close_ui = app.as_weak();
-    app.on_close_qr(move || {
-        if let Some(ui) = close_ui.upgrade() {
-            ui.set_has_qr(false);
-        }
-    });
-    if ctx.auto_pair {
-        generate_pairing(
-            app.as_weak(),
-            ctx.handle.clone(),
-            ctx.host.clone(),
-            ctx.port,
-            ctx.rotate_token,
-        );
-    }
+    generate_pairing(
+        app.as_weak(),
+        ctx.handle.clone(),
+        ctx.host.clone(),
+        ctx.port,
+        ctx.rotate_token,
+    );
 
     let win_ui = app.as_weak();
     app.on_minimize(move || {
@@ -250,7 +263,13 @@ pub fn run(
             && let Some(hwnd) = hwnd_of(ui.window())
         {
             unsafe {
-                ShowWindow(hwnd, SW_MAXIMIZE);
+                // Alterna maximizar/restaurar como el botón de cualquier ventana de Windows.
+                let command = if IsZoomed(hwnd) != 0 {
+                    SW_RESTORE
+                } else {
+                    SW_MAXIMIZE
+                };
+                ShowWindow(hwnd, command);
             }
         }
     });

@@ -43,7 +43,7 @@ En Linux basta con `pkg-config`, `libclang-dev` y los paquetes de desarrollo de 
 cargo run -p camzu-app
 ```
 
-Pulsa **«Emparejar QR»** en la ventana para mostrar el código con IP, puerto y token. También puedes generarlo al arrancar con `--pair`; el panel tiene un botón **«Cerrar QR»**. En el móvil, pulsa **«Escanear QR del PC»** (vertical, con marco cuadrado). El token es de un solo uso: se rota al mostrar el QR y se invalida cuando el teléfono autentica.
+El QR de emparejamiento se genera al iniciar la app y muestra la IP, el puerto y el token. En el móvil, pulsa **Escanear QR del PC** (vertical, con marco cuadrado). El token es de un solo uso y se invalida cuando el teléfono autentica.
 
 El panel muestra la resolución y los FPS **anunciados por el teléfono** en tiempo real (si cambia la configuración se actualiza solo), junto a los FPS medidos localmente.
 
@@ -52,7 +52,7 @@ Opciones útiles:
 ```powershell
 cargo run -p camzu-app -- --port 52183 --token <64-hex>
 cargo run -p camzu-app -- --host 192.168.1.10   # elegir interfaz LAN
-cargo run -p camzu-app -- --usb --pair          # modo USB (ver abajo)
+cargo run -p camzu-app -- --usb          # modo USB (ver abajo)
 ```
 
 ### Modo USB (sin WiFi)

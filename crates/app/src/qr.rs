@@ -33,7 +33,7 @@ pub fn render_qr(uri: &str) -> Result<Image> {
                 && my < QUIET + count
                 && modules[(my - QUIET) * count + (mx - QUIET)] == qrcode::types::Color::Dark;
             let (r, g, b) = if dark {
-                (0x11, 0x14, 0x1a)
+                (0x1f, 0x2b, 0x3d)
             } else {
                 (0xFF, 0xFF, 0xFF)
             };

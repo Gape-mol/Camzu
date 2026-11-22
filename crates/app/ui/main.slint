@@ -1,84 +1,316 @@
-import { Button } from "std-widgets.slint";
+// Camzu · interfaz de escritorio
+// Medidas tomadas del Figma (Desktop / Inicio · Transmisión · Ajustes).
+// Las coordenadas de cada página están en el sistema de la ventana de 1000x640
+// (igual que en Figma): `canvas` desplaza el origen para que se puedan copiar tal cual.
 
 global Palette {
-    in-out property <color> ink: #1f2b3d;
-    in-out property <color> app: #ddf6f2;
-    in-out property <color> surface: #ffffff;
-    in-out property <color> teal: #39c5bb;
-    in-out property <color> teal-dark: #14867f;
-    in-out property <color> pink: #ff5e81;
-    in-out property <color> pink-light: #ffd3e6;
-    in-out property <color> yellow: #ffd84d;
-    in-out property <color> lavender: #c9b8ff;
-    in-out property <color> night: #1e2939;
+    out property <color> ink: #1f2b3d;
+    out property <color> ink-soft: #4e6b7a;
+    out property <color> app: #ddf6f2;
+    out property <color> surface: #ffffff;
+    out property <color> teal: #39c5bb;
+    out property <color> teal-dark: #14867f;
+    out property <color> teal-soft: #c3ede7;
+    out property <color> pink: #ff5e81;
+    out property <color> pink-light: #ffd3e6;
+    out property <color> yellow: #ffd84d;
+    out property <color> lavender: #c9b8ff;
+    out property <color> night: #1e2939;
 }
 
-component PixelBox inherits Rectangle {
+// ---------- texto ----------
+
+// ---------- cajas pixel-art: borde interior + sombra dura ----------
+// El borde se dibuja dentro de la caja (no recorta ni desplaza a los hijos);
+// la sombra es un rectángulo de tinta desplazado `sh` px hacia abajo-derecha.
+component Box inherits Rectangle {
     in property <color> fill: Palette.surface;
-    in property <color> accent: Palette.ink;
-    background: root.accent;
+    in property <length> bw: 3px;
+    in property <length> sh: 4px;
+    in property <bool> pressed: false;
 
     Rectangle {
-        width: parent.width - 6px;
-        height: parent.height - 6px;
+        x: root.sh;
+        y: root.sh;
+        width: 100%;
+        height: 100%;
+        background: Palette.ink;
+        visible: !root.pressed;
+    }
+    Rectangle {
+        x: root.pressed ? root.sh : 0px;
+        y: root.pressed ? root.sh : 0px;
+        width: 100%;
+        height: 100%;
         background: root.fill;
-        border-width: 3px;
-        border-color: root.accent;
-        @children
+        border-width: root.bw;
+        border-color: Palette.ink;
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <color> fill: Palette.yellow;
+    width: lbl.preferred-width + 28px;
+    height: 31px;
+    background: root.fill;
+    border-width: 2px;
+    border-color: Palette.ink;
+    lbl := Text { font-family: "Silkscreen"; vertical-alignment: center; color: Palette.ink;
+        x: 14px;
+        height: 100%;
+        text: root.text;
+        font-size: 12px;
     }
 }
 
 component PixelButton inherits Rectangle {
     in property <string> text;
-    in property <color> fill: Palette.surface;
+    in property <color> fill: Palette.teal;
     callback clicked();
-
-    PixelBox {
+    height: 54px;
+    Box {
         fill: root.fill;
-        HorizontalLayout {
-            padding: 10px;
-            Text {
-                text: root.text;
-                font-family: "Silkscreen";
-                font-size: 12px;
-                color: Palette.ink;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+        sh: 4px;
+        pressed: ta.pressed;
+    }
+    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink;
+        x: ta.pressed ? 4px : 0px;
+        y: ta.pressed ? 4px : 0px;
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        font-size: 20px;
+        font-weight: 700;
+        horizontal-alignment: center;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component Toggle inherits Rectangle {
+    in-out property <bool> on: false;
+    callback toggled(bool);
+    width: 56px;
+    height: 28px;
+    background: root.on ? Palette.teal : Palette.teal-soft;
+    border-width: 3px;
+    border-color: Palette.ink;
+    Rectangle {
+        x: root.on ? 34px : 6px;
+        y: 6px;
+        width: 16px;
+        height: 16px;
+        background: Palette.surface;
+        border-width: 2px;
+        border-color: Palette.ink;
+    }
+    TouchArea {
+        clicked => {
+            root.on = !root.on;
+            root.toggled(root.on);
+        }
+    }
+}
+
+component SegOpt inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    in property <length> min-w: 0px;
+    callback clicked();
+    preferred-width: Math.max(root.min-w, lbl.preferred-width + 34px);
+    background: root.selected ? Palette.teal : Palette.surface;
+    lbl := Text { font-family: "Silkscreen"; vertical-alignment: center; color: Palette.ink;
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        font-size: 12px;
+        font-weight: 700;
+        horizontal-alignment: center;
+    }
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component Segmented inherits Rectangle {
+    in property <[string]> options;
+    in property <int> selected;
+    in property <length> opt-min: 0px;
+    callback picked(int);
+    width: lay.preferred-width;
+    height: 40px;
+    background: Palette.surface;
+    border-width: 3px;
+    border-color: Palette.ink;
+    lay := HorizontalLayout {
+        padding: 3px;
+        spacing: 0px;
+        for t[i] in root.options: SegOpt {
+            text: t;
+            min-w: root.opt-min;
+            selected: i == root.selected;
+            clicked => { root.picked(i); }
+        }
+    }
+}
+
+component VolumeSlider inherits Rectangle {
+    in-out property <float> value: 0.7;
+    width: 170px;
+    height: 24px;
+    Rectangle {
+        y: 6px;
+        height: 12px;
+        background: Palette.teal-soft;
+        border-width: 2px;
+        border-color: Palette.ink;
+    }
+    Rectangle {
+        x: 2px;
+        y: 8px;
+        height: 8px;
+        width: Math.max(0px, knob.x + 6px - 2px);
+        background: Palette.teal;
+    }
+    knob := Rectangle {
+        x: root.value * (root.width - 12px);
+        width: 12px;
+        height: 24px;
+        background: Palette.pink;
+        border-width: 2px;
+        border-color: Palette.ink;
+    }
+    ta := TouchArea {
+        clicked => { root.value = Math.clamp((self.mouse-x - 6px) / (root.width - 12px), 0, 1); }
+        moved => {
+            if (self.pressed) {
+                root.value = Math.clamp((self.mouse-x - 6px) / (root.width - 12px), 0, 1);
             }
         }
+    }
+}
+
+component Star inherits Rectangle {
+    in property <length> size: 4px;
+    in property <color> tint: Palette.surface;
+    in property <int> phase: 0;
+    in property <float> t: 0;
+    width: root.size;
+    height: root.size;
+    background: root.tint;
+    opacity: 0.55 + 0.45 * Math.abs(Math.sin((root.t * 12.56637 + root.phase * 0.9) * 1rad));
+}
+
+component Metric inherits Rectangle {
+    in property <string> title;
+    in property <string> value;
+    in property <string> unit;
+    in property <color> accent;
+    in property <int> filled;
+    width: 240px;
+    height: 104px;
+    Box { fill: Palette.surface; sh: 4px; }
+    Text { font-family: "Silkscreen"; vertical-alignment: center; x: 15px; y: 15px; height: 14px; text: root.title; font-size: 11px; color: Palette.ink-soft; }
+    val := Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 15px; y: 33px; height: 38px; text: root.value; font-size: 32px; font-weight: 700; }
+    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 15px + val.preferred-width + 6px; y: 52px; height: 19px; text: root.unit; font-size: 16px; font-weight: 500; }
+    for i in 14: Rectangle {
+        x: 15px + i * 15px;
+        y: 75px;
+        width: 12px;
+        height: 14px;
+        background: i < root.filled ? root.accent : Palette.teal-soft;
+        border-width: 2px;
+        border-color: Palette.ink;
+    }
+}
+
+component NavItem inherits Rectangle {
+    in property <image> icon;
+    in property <length> icon-w: 33px;
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+    width: 180px;
+    height: 53px;
+    if root.active: Rectangle {
+        x: 3px;
+        y: 3px;
+        width: 100%;
+        height: 100%;
+        background: Palette.ink;
+    }
+    Rectangle {
+        background: root.active ? Palette.pink-light : transparent;
+        border-width: root.active ? 3px : 0px;
+        border-color: Palette.ink;
+    }
+    Image {
+        x: root.active ? 17px : 14px;
+        y: root.active ? 13px : 10px;
+        width: root.icon-w;
+        height: 27px;
+        source: root.icon;
+        image-rendering: pixelated;
+    }
+    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink;
+        x: (root.active ? 17px : 14px) + root.icon-w + 12px;
+        y: root.active ? 16px : 13px;
+        height: 22px;
+        text: root.label;
+        font-size: 18px;
+        font-weight: 700;
     }
     TouchArea { clicked => { root.clicked(); } }
 }
 
-component MetricCard inherits Rectangle {
-    in property <string> title;
-    in property <string> value;
-    in property <color> accent;
-    in property <int> filled;
-
-    PixelBox {
-        fill: Palette.surface;
-        VerticalLayout {
-            padding: 14px;
-            spacing: 8px;
-            Text { text: root.title; font-family: "Silkscreen"; font-size: 11px; color: Palette.ink; }
-            Text { text: root.value; font-family: "Pixelify Sans"; font-size: 26px; font-weight: 700; color: Palette.ink; }
-            HorizontalLayout {
-                spacing: 3px;
-                for i in 10: Rectangle {
-                    width: 16px;
-                    height: 14px;
-                    background: i < root.filled ? root.accent : #d9e2e8;
-                    border-width: 1px;
-                    border-color: Palette.ink;
-                }
-            }
-        }
+component WinButton inherits Rectangle {
+    in property <image> icon;
+    in property <length> icon-w: 14px;
+    in property <length> icon-h: 14px;
+    in property <color> hover-bg: #ffffff26;
+    callback clicked();
+    width: 46px;
+    height: 40px;
+    background: ta.has-hover ? root.hover-bg : transparent;
+    Image {
+        x: (parent.width - root.icon-w) / 2;
+        y: (parent.height - root.icon-h) / 2;
+        width: root.icon-w;
+        height: root.icon-h;
+        source: root.icon;
+        colorize: Palette.surface;
+        image-rendering: pixelated;
     }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+component CardTitle inherits Rectangle {
+    in property <image> icon;
+    in property <length> icon-w;
+    in property <length> icon-h;
+    in property <string> text;
+    width: 240px;
+    height: 26px;
+    Image {
+        x: 0px;
+        y: (26px - root.icon-h) / 2;
+        width: root.icon-w;
+        height: root.icon-h;
+        source: root.icon;
+        image-rendering: pixelated;
+    }
+    Text { x: root.icon-w + 10px; height: 26px; width: 200px; vertical-alignment: center; font-family: "Pixelify Sans"; color: Palette.ink; text: root.text; font-size: 22px; font-weight: 700; }
 }
 
 export component App inherits Window {
     no-frame: true;
+    title: "Camzu";
+    icon: @image-url("../assets/icons/camzu-256.png");
+    width: 1000px;
+    height: 640px;
+    background: transparent;
 
     in property <string> status-text: "Esperando conexión";
     in property <bool> connected: false;
@@ -102,413 +334,376 @@ export component App inherits Window {
     in property <string> device-name: "Teléfono";
     in property <string> connection-mode: "WiFi";
     in property <float> star-progress: 0;
+    // Estado del driver de cámara virtual (lo rellena el backend cuando exista la comprobación).
+    in property <bool> vcam-installed: true;
     in-out property <int> page: 0;
 
-    callback request-keyframe();
-    callback pair();
-    callback close-qr();
+    // Ajustes (por ahora solo estado de interfaz; se conectarán al core más adelante).
+    in-out property <int> res-index: 1;
+    in-out property <int> fps-index: 1;
+    in-out property <int> lens-index: 0;
+    in-out property <bool> mic-on: true;
+    in-out property <float> volume: 0.7;
+    in-out property <bool> autostart: false;
+    in-out property <bool> to-tray: true;
+    in-out property <int> lang-index: 0;
+
     callback minimize();
     callback maximize();
     callback close-window();
 
-    title: "Camzu";
-    width: 1000px;
-    height: 640px;
-    background: Palette.ink;
-
+    // Fondo redondeado de la ventana: la tinta hace de borde exterior.
     Rectangle {
+        width: 100%;
+        height: 100%;
         border-radius: 12px;
-        border-width: 4px;
-        border-color: Palette.ink;
         background: Palette.ink;
         clip: true;
-        VerticalLayout {
-        Rectangle {
-            height: 38px;
-            background: Palette.ink;
-            WindowMoveArea { width: 100%; height: 100%; }
-            HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 14px;
-                spacing: 12px;
-                VerticalLayout {
-                    width: 22px;
-                    alignment: center;
-                    Image { source: @image-url("../assets/paw.png"); width: 22px; height: 18px; }
+
+        // ================= BARRA LATERAL =================
+        sidebar := Rectangle {
+            x: 4px;
+            y: 44px;
+            width: 220px;
+            height: parent.height - 48px;
+            background: Palette.surface;
+
+            Rectangle { x: 217px; width: 3px; background: Palette.ink; }
+
+            Text { font-family: "Pixelify Sans"; vertical-alignment: center; x: 20px; y: 20px; width: 190px; height: 36px; text: "Camzu"; font-size: 30px; font-weight: 700; color: Palette.teal-dark; }
+            Text { font-family: "Silkscreen"; vertical-alignment: center; x: 20px; y: 58px; height: 13px; text: "TU CEL = TU WEBCAM"; font-size: 10px; color: Palette.ink-soft; }
+
+            NavItem {
+                x: 20px; y: 103px;
+                icon: @image-url("../assets/paw.png");
+                label: "Inicio";
+                active: root.page == 0;
+                clicked => { root.page = 0; }
+            }
+            NavItem {
+                x: 20px; y: 161px;
+                icon: @image-url("../assets/camera.png");
+                label: "Transmisión";
+                active: root.page == 1;
+                clicked => { root.page = 1; }
+            }
+            NavItem {
+                x: 20px; y: 219px;
+                icon: @image-url("../assets/gear.png");
+                icon-w: 27px;
+                label: "Ajustes";
+                active: root.page == 2;
+                clicked => { root.page = 2; }
+            }
+
+            side-chip := Chip {
+                x: 20px;
+                y: parent.height - 20px - 31px;
+                text: root.connected ? "CONECTADO" : "DESCONECTADO";
+                fill: root.connected ? Palette.teal : Palette.lavender;
+            }
+            Image {
+                x: 20px;
+                y: side-chip.y - 8px - 78px;
+                width: 120px;
+                height: 78px;
+                source: root.connected ? @image-url("../assets/mochi_happy.png") : @image-url("../assets/mochi_sleepy.png");
+                image-rendering: pixelated;
+            }
+        }
+
+        // ================= ÁREA PRINCIPAL =================
+        main-area := Rectangle {
+            x: 224px;
+            y: 44px;
+            width: parent.width - 228px;
+            height: parent.height - 48px;
+            background: Palette.app;
+            clip: true;
+
+            // `canvas` conserva las coordenadas de ventana del Figma (centrado si la ventana es más ancha).
+            canvas := Rectangle {
+                x: -224px + Math.max(0px, (main-area.width - 772px) / 2);
+                y: -44px;
+                width: 1000px;
+                height: 640px;
+
+                // -------------------- INICIO --------------------
+                if root.page == 0: Rectangle {
+                    Image { x: 864px; y: 56px; width: 28px; height: 24px; source: @image-url("../assets/star.png"); image-rendering: pixelated; }
+                    Image { x: 914px; y: 74px; width: 36px; height: 32px; source: @image-url("../assets/heart.png"); image-rendering: pixelated; }
+                    Image { x: 946px; y: 132px; width: 36px; height: 32px; source: @image-url("../assets/note.png"); image-rendering: pixelated; }
+
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 256px; y: 76px; width: 460px; height: 43px; text: "¡Conecta tu teléfono!"; font-size: 36px; font-weight: 700; }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; x: 256px; y: 125px; width: 560px; height: 22px; text: "Escanea el código con la app de Camzu en tu Android."; font-size: 18px; color: Palette.ink-soft; }
+
+                    // Tarjeta del QR
+                    Box { x: 256px; y: 171px; width: 280px; height: 365px; sh: 6px; }
+                    Rectangle {
+                        x: 283px; y: 198px; width: 226px; height: 226px;
+                        background: Palette.surface;
+                        border-width: 3px;
+                        border-color: Palette.ink;
+                        Image {
+                            x: 13px; y: 13px; width: 200px; height: 200px;
+                            source: root.qr-image;
+                            image-fit: contain;
+                            image-rendering: pixelated;
+                        }
+                    }
+                    Chip {
+                        x: 256px + (280px - self.width) / 2;
+                        y: 438px;
+                        text: root.host + ":" + root.port;
+                        fill: Palette.yellow;
+                    }
+                    Text { font-family: "Silkscreen"; vertical-alignment: center; x: 308px; y: 489px; height: 15px; text: "CODIGO"; font-size: 12px; color: Palette.ink-soft; }
+                    Text { font-family: "Silkscreen"; vertical-alignment: center; color: Palette.ink; x: 366px; y: 483px; height: 26px; text: root.has-qr ? root.pair-token : "·······"; font-size: 20px; font-weight: 700; }
+
+                    // Cómo conectar
+                    Box { x: 560px; y: 171px; width: 404px; height: 192px; sh: 6px; }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 583px; y: 194px; height: 26px; text: "Cómo conectar"; font-size: 22px; font-weight: 700; }
+
+                    Rectangle { x: 583px; y: 230px; width: 30px; height: 30px; background: Palette.teal; border-width: 2px; border-color: Palette.ink;
+                        Text { font-family: "Silkscreen"; vertical-alignment: center; color: Palette.ink; width: 100%; height: 100%; text: "1"; font-size: 12px; font-weight: 700; horizontal-alignment: center; } }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 625px; y: 235px; height: 20px; text: "Abre Camzu en tu Android"; font-size: 17px; }
+
+                    Rectangle { x: 583px; y: 270px; width: 30px; height: 30px; background: Palette.teal; border-width: 2px; border-color: Palette.ink;
+                        Text { font-family: "Silkscreen"; vertical-alignment: center; color: Palette.ink; width: 100%; height: 100%; text: "2"; font-size: 12px; font-weight: 700; horizontal-alignment: center; } }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 625px; y: 275px; height: 20px; text: "Toca «Escanear QR» y apunta aquí"; font-size: 17px; }
+
+                    Rectangle { x: 583px; y: 310px; width: 30px; height: 30px; background: Palette.pink; border-width: 2px; border-color: Palette.ink;
+                        Text { font-family: "Silkscreen"; vertical-alignment: center; color: Palette.ink; width: 100%; height: 100%; text: "3"; font-size: 12px; font-weight: 700; horizontal-alignment: center; } }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 625px; y: 315px; height: 20px; text: "¡Listo! Elige «Camzu» como cámara"; font-size: 17px; }
+
+                    // Mochi + burbuja
+                    Image {
+                        x: 560px; y: 379px; width: 160px; height: 104px;
+                        source: root.connected ? @image-url("../assets/mochi_happy.png") : @image-url("../assets/mochi_sleepy.png");
+                        image-rendering: pixelated;
+                    }
+                    Box { x: 732px; y: 394px; width: 232px; height: 74px; sh: 3px; }
+                    Text { font-family: "Pixelify Sans"; color: Palette.ink;
+                        x: 751px; y: 409px; width: 194px; height: 44px;
+                        text: root.connected ? "¡Conectado!\n" + root.device-name : "Esperando conexión…\nzzz";
+                        font-size: 18px;
+                        font-weight: 500;
+                        vertical-alignment: top;
+                    }
+
+                    // Modo (solo lectura: se elige al arrancar con --usb)
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 560px; y: 509px; height: 24px; text: "Modo"; font-size: 20px; font-weight: 700; }
+                    Segmented {
+                        x: 626px; y: 499px; height: 44px;
+                        options: ["WiFi", "USB"];
+                        selected: root.connection-mode == "USB" ? 1 : 0;
+                        opt-min: 73px;
+                    }
                 }
-                Text {
-                    text: "CAMZU";
-                    font-family: "Silkscreen";
-                    font-size: 13px;
-                    color: Palette.surface;
-                    vertical-alignment: center;
+
+                // -------------------- TRANSMISIÓN --------------------
+                if root.page == 1: Rectangle {
+                    trans-title := Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 256px; y: 72px; height: 41px; text: "Transmitiendo"; font-size: 34px; font-weight: 700; }
+                    Chip { x: trans-title.x + trans-title.preferred-width + 14px; y: 77px; text: "EN VIVO"; fill: Palette.pink-light; visible: root.connected; }
+                    dev-chip := Chip {
+                        x: 964px - self.width; y: 77px;
+                        text: root.device-name + " · " + root.connection-mode;
+                        fill: Palette.teal;
+                    }
+
+                    // Vista previa
+                    Box { x: 256px; y: 133px; width: 444px; height: 250px; bw: 4px; sh: 6px; fill: Palette.night; }
+                    if !(root.connected && root.has-frame): Rectangle {
+                                    Star { x: 499px; y: 375px; size: 4px; tint: Palette.pink; phase: 0; t: root.star-progress; }
+                                    Star { x: 640px; y: 358px; size: 4px; tint: #ffe27a; phase: 1; t: root.star-progress; }
+                                    Star { x: 356px; y: 188px; size: 4px; tint: Palette.surface; phase: 2; t: root.star-progress; }
+                                    Star { x: 431px; y: 150px; size: 6px; tint: Palette.teal; phase: 3; t: root.star-progress; }
+                                    Star { x: 663px; y: 333px; size: 4px; tint: #ffe27a; phase: 4; t: root.star-progress; }
+                                    Star { x: 532px; y: 260px; size: 6px; tint: #ff9cc5; phase: 5; t: root.star-progress; }
+                                    Star { x: 296px; y: 332px; size: 4px; tint: Palette.surface; phase: 6; t: root.star-progress; }
+                                    Star { x: 574px; y: 317px; size: 4px; tint: Palette.teal; phase: 7; t: root.star-progress; }
+                                    Star { x: 625px; y: 317px; size: 6px; tint: Palette.surface; phase: 8; t: root.star-progress; }
+                                    Star { x: 331px; y: 298px; size: 4px; tint: Palette.pink; phase: 9; t: root.star-progress; }
+                                    Star { x: 606px; y: 217px; size: 4px; tint: Palette.pink; phase: 10; t: root.star-progress; }
+                                    Star { x: 352px; y: 252px; size: 6px; tint: #ffe27a; phase: 11; t: root.star-progress; }
+                                    Star { x: 394px; y: 340px; size: 4px; tint: Palette.pink; phase: 12; t: root.star-progress; }
+                                    Star { x: 575px; y: 281px; size: 4px; tint: Palette.pink; phase: 13; t: root.star-progress; }
+                                    Star { x: 368px; y: 163px; size: 4px; tint: #ffe27a; phase: 14; t: root.star-progress; }
+                                    Star { x: 462px; y: 212px; size: 4px; tint: #fff6ee; phase: 15; t: root.star-progress; }
+                                    Star { x: 598px; y: 191px; size: 4px; tint: Palette.teal; phase: 16; t: root.star-progress; }
+                                    Star { x: 526px; y: 288px; size: 4px; tint: #fff6ee; phase: 17; t: root.star-progress; }
+                                    Star { x: 473px; y: 235px; size: 6px; tint: #fff6ee; phase: 18; t: root.star-progress; }
+                                    Star { x: 366px; y: 188px; size: 4px; tint: #ffe27a; phase: 19; t: root.star-progress; }
+                                    Star { x: 388px; y: 326px; size: 4px; tint: Palette.teal; phase: 20; t: root.star-progress; }
+                                    Star { x: 424px; y: 263px; size: 6px; tint: #ff9cc5; phase: 21; t: root.star-progress; }
+                                    Star { x: 629px; y: 209px; size: 4px; tint: Palette.pink; phase: 22; t: root.star-progress; }
+                                    Star { x: 643px; y: 304px; size: 4px; tint: Palette.teal; phase: 23; t: root.star-progress; }
+                        Image {
+                            x: 378px; y: 181px; width: 200px; height: 130px;
+                            source: root.connected ? @image-url("../assets/mochi_idle.png") : @image-url("../assets/mochi_sleepy.png");
+                            image-rendering: pixelated;
+                        }
+                        Text { font-family: "Silkscreen"; vertical-alignment: center;
+                            x: 256px; y: 322px; width: 444px; height: 15px;
+                            text: root.connected ? "VISTA PREVIA" : "SIN CONEXION";
+                            font-size: 12px; color: Palette.teal;
+                            horizontal-alignment: center;
+                        }
+                    }
+                    if root.connected && root.has-frame: Image {
+                        x: 260px; y: 137px; width: 436px; height: 242px;
+                        source: root.frame;
+                        image-fit: contain;
+                    }
+                    Chip {
+                        x: 268px; y: 145px;
+                        text: root.resolution + " · " + root.fps + " FPS";
+                        fill: Palette.yellow;
+                        visible: root.connected;
+                    }
+                    Chip { x: 688px - self.width; y: 145px; text: "EN VIVO"; fill: Palette.pink-light; visible: root.connected; }
+
+                    // Controles
+                    PixelButton { x: 256px; y: 401px; width: 128px; text: "Pausar"; fill: Palette.teal; }
+                    Image { x: 398px; y: 412px; width: 21px; height: 33px; source: @image-url("../assets/mic.png"); image-rendering: pixelated; }
+                    Toggle { x: 427px; y: 414px; on: root.mic-on; toggled(v) => { root.mic-on = v; } }
+                    PixelButton { x: 513px; y: 401px; width: 187px; text: "Desconectar"; fill: Palette.pink; }
+
+                    // Métricas
+                    Metric {
+                        x: 724px; y: 133px;
+                        title: "LATENCIA"; value: root.latency-value; unit: "ms"; accent: Palette.teal;
+                        filled: Math.min(14, Math.max(0, Math.floor(root.latency-number / 10)));
+                    }
+                    Metric {
+                        x: 724px; y: 251px;
+                        title: "BITRATE"; value: root.bitrate-value; unit: "Mbps"; accent: Palette.pink;
+                        filled: Math.min(14, Math.max(0, Math.floor(root.bitrate-number * 1.4)));
+                    }
+                    Metric {
+                        x: 724px; y: 369px;
+                        title: "FPS"; value: root.fps-value; unit: "fps"; accent: Palette.yellow;
+                        filled: Math.min(14, Math.max(0, Math.floor(root.fps-value * 0.4)));
+                    }
+                    Box { x: 724px; y: 487px; width: 240px; height: 74px; sh: 4px; }
+                    Text { font-family: "Silkscreen"; vertical-alignment: center; x: 739px; y: 502px; height: 14px; text: "BATERIA DEL CEL"; font-size: 11px; color: Palette.ink-soft; }
+                    for i in 5: Image {
+                        x: 739px + i * 33px; y: 522px; width: 27px; height: 24px;
+                        source: root.connected ? @image-url("../assets/heart_s.png") : @image-url("../assets/empty_heart.png");
+                        image-rendering: pixelated;
+                    }
                 }
-                Rectangle { horizontal-stretch: 1; }
-                Rectangle {
-                    width: 14px; height: 14px; background: Palette.yellow;
-                    TouchArea { clicked => { root.minimize(); } }
-                }
-                Rectangle {
-                    width: 14px; height: 14px; background: Palette.teal;
-                    TouchArea { clicked => { root.maximize(); } }
-                }
-                Rectangle {
-                    width: 14px; height: 14px; background: Palette.pink;
-                    TouchArea { clicked => { root.close-window(); } }
+
+                // -------------------- AJUSTES --------------------
+                if root.page == 2: Rectangle {
+                    Image { x: 888px; y: 60px; width: 80px; height: 52px; source: @image-url("../assets/mochi_happy.png"); image-rendering: pixelated; }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 256px; y: 68px; height: 41px; text: "Ajustes"; font-size: 34px; font-weight: 700; }
+
+                    // Video
+                    Box { x: 256px; y: 125px; width: 344px; height: 214px; sh: 4px; }
+                    CardTitle { x: 275px; y: 144px; icon: @image-url("../assets/camera_s.png"); icon-w: 22px; icon-h: 18px; text: "Video"; }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 275px; y: 189px; height: 22px; text: "Resolución"; font-size: 18px; font-weight: 500; }
+                    Segmented { x: 581px - self.width; y: 180px; options: ["720p", "1080p"]; selected: root.res-index; picked(i) => { root.res-index = i; } }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 275px; y: 239px; height: 22px; text: "FPS"; font-size: 18px; font-weight: 500; }
+                    Segmented { x: 581px - self.width; y: 230px; options: ["24", "30", "60"]; selected: root.fps-index; picked(i) => { root.fps-index = i; } }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 275px; y: 289px; height: 22px; text: "Cámara"; font-size: 18px; font-weight: 500; }
+                    Segmented { x: 581px - self.width; y: 280px; options: ["Trasera", "Frontal"]; selected: root.lens-index; picked(i) => { root.lens-index = i; } }
+
+                    // Audio
+                    Box { x: 256px; y: 355px; width: 344px; height: 136px; sh: 4px; }
+                    CardTitle { x: 275px; y: 374px; icon: @image-url("../assets/mic_s.png"); icon-w: 14px; icon-h: 22px; text: "Audio"; }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 275px; y: 413px; height: 22px; text: "Micrófono"; font-size: 18px; font-weight: 500; }
+                    Toggle { x: 525px; y: 410px; on: root.mic-on; toggled(v) => { root.mic-on = v; } }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 275px; y: 449px; height: 22px; text: "Volumen"; font-size: 18px; font-weight: 500; }
+                    VolumeSlider { x: 411px; y: 448px; value <=> root.volume; }
+
+                    // Conexión
+                    Box { x: 620px; y: 125px; width: 344px; height: 160px; sh: 4px; }
+                    CardTitle { x: 639px; y: 144px; icon: @image-url("../assets/wifi.png"); icon-w: 18px; icon-h: 16px; text: "Conexión"; }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 639px; y: 189px; height: 22px; text: "Modo"; font-size: 18px; font-weight: 500; }
+                    Segmented { x: 945px - self.width; y: 180px; options: ["WiFi", "USB"]; selected: root.connection-mode == "USB" ? 1 : 0; }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 639px; y: 237px; height: 22px; text: "Puerto"; font-size: 18px; font-weight: 500; }
+                    Rectangle {
+                        x: 859px; y: 230px; width: 86px; height: 36px;
+                        background: Palette.teal-soft; border-width: 2px; border-color: Palette.ink;
+                        Text { font-family: "Silkscreen"; vertical-alignment: center; color: Palette.ink; width: 100%; height: 100%; text: root.port; font-size: 14px; font-weight: 700; horizontal-alignment: center; }
+                    }
+
+                    // General
+                    Box { x: 620px; y: 301px; width: 344px; height: 190px; sh: 4px; }
+                    CardTitle { x: 639px; y: 320px; icon: @image-url("../assets/gear_s.png"); icon-w: 18px; icon-h: 18px; text: "General"; }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 639px; y: 359px; height: 22px; text: "Iniciar con el sistema"; font-size: 18px; font-weight: 500; }
+                    Toggle { x: 889px; y: 356px; on: root.autostart; toggled(v) => { root.autostart = v; } }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 639px; y: 397px; height: 22px; text: "Minimizar a la bandeja"; font-size: 18px; font-weight: 500; }
+                    Toggle { x: 889px; y: 394px; on: root.to-tray; toggled(v) => { root.to-tray = v; } }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 639px; y: 441px; height: 22px; text: "Idioma"; font-size: 18px; font-weight: 500; }
+                    Segmented { x: 945px - self.width; y: 432px; options: ["ES", "EN"]; selected: root.lang-index; picked(i) => { root.lang-index = i; } }
+
+                    // Cámara virtual
+                    Box { x: 256px; y: 507px; width: 708px; height: 74px; sh: 4px; fill: Palette.pink-light; }
+                    Image { x: 275px; y: 531px; width: 33px; height: 27px; source: @image-url("../assets/camera.png"); image-rendering: pixelated; }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 320px; y: 522px; height: 24px; text: "Camzu Camera"; font-size: 20px; font-weight: 700; }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; x: 320px; y: 548px; height: 18px; text: "Aparece como webcam en Zoom, Meet, OBS y Teams."; font-size: 15px; color: Palette.ink-soft; }
+                    Chip {
+                        x: 945px - self.width; y: 529px;
+                        text: root.vcam-installed ? "INSTALADA" : "NO INSTALADA";
+                        fill: root.vcam-installed ? Palette.teal : Palette.yellow;
+                    }
                 }
             }
         }
 
-        HorizontalLayout {
-            vertical-stretch: 1;
+        // ================= BARRA DE TÍTULO =================
+        Rectangle {
+            x: 4px;
+            y: 4px;
+            width: parent.width - 8px;
+            height: 40px;
+            background: Palette.ink;
 
-            Rectangle {
-                width: 220px;
-                background: Palette.surface;
-                Rectangle {
-                    x: parent.width - 3px;
-                    width: 3px;
-                    height: parent.height;
-                    background: Palette.ink;
-                }
-                VerticalLayout {
-                    padding: 20px;
-                    spacing: 12px;
-                    Text { text: "Camzu"; font-family: "Pixelify Sans"; font-size: 32px; font-weight: 700; color: Palette.teal-dark; }
-                    Text { text: "TU CEL = TU WEBCAM"; font-family: "Silkscreen"; font-size: 9px; color: Palette.ink; }
-                    Rectangle { height: 6px; }
-
-                    Rectangle {
-                        height: 48px;
-                        background: root.page == 0 ? Palette.pink-light : transparent;
-                        border-width: root.page == 0 ? 3px : 0px;
-                        border-color: Palette.ink;
-                        Image { x: 20px; y: 11px; source: @image-url("../assets/paw.png"); width: 26px; height: 26px; }
-                        Text { x: 58px; y: 0; width: 130px; height: 48px; text: "Inicio"; font-family: "Pixelify Sans"; font-size: 18px; color: Palette.ink; vertical-alignment: center; horizontal-alignment: left; }
-                        TouchArea { clicked => { root.page = 0; } }
-                    }
-                    Rectangle {
-                        height: 48px;
-                        background: root.page == 1 ? Palette.pink-light : transparent;
-                        border-width: root.page == 1 ? 3px : 0px;
-                        border-color: Palette.ink;
-                        Image { x: 20px; y: 11px; source: @image-url("../assets/camera.png"); width: 26px; height: 26px; }
-                        Text { x: 58px; y: 0; width: 130px; height: 48px; text: "Transmisión"; font-family: "Pixelify Sans"; font-size: 18px; color: Palette.ink; vertical-alignment: center; horizontal-alignment: left; }
-                        TouchArea { clicked => { root.page = 1; } }
-                    }
-                    Rectangle {
-                        height: 48px;
-                        background: root.page == 2 ? Palette.pink-light : transparent;
-                        border-width: root.page == 2 ? 3px : 0px;
-                        border-color: Palette.ink;
-                        Image { x: 20px; y: 11px; source: @image-url("../assets/gear.png"); width: 26px; height: 26px; }
-                        Text { x: 58px; y: 0; width: 130px; height: 48px; text: "Ajustes"; font-family: "Pixelify Sans"; font-size: 18px; color: Palette.ink; vertical-alignment: center; horizontal-alignment: left; }
-                        TouchArea { clicked => { root.page = 2; } }
-                    }
-
-                    Rectangle { vertical-stretch: 1; }
-                    HorizontalLayout {
-                        alignment: center;
-                        Image {
-                            source: root.connected ? @image-url("../assets/mochi_idle.png") : @image-url("../assets/mochi_sleepy.png");
-                            width: 120px;
-                            height: 78px;
-                        }
-                    }
-                    HorizontalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 128px;
-                            height: 30px;
-                            border-width: 2px;
-                            border-color: Palette.ink;
-                            background: Palette.lavender;
-                            Text {
-                                text: root.connected ? "CONECTADO" : "DESCONECTADO";
-                                font-family: "Silkscreen";
-                                font-size: 10px;
-                                color: Palette.ink;
-                                horizontal-alignment: center;
-                            }
-                        }
-                    }
-                }
+            WindowMoveArea {
+                width: parent.width - 138px;
+                height: 100%;
             }
-
-            Rectangle {
-                background: Palette.app;
-                horizontal-stretch: 1;
-
-                // INICIO
-                Rectangle {
-                    visible: root.page == 0;
-                    VerticalLayout {
-                        padding: 32px;
-                        spacing: 18px;
-                        Text { text: "¡Conecta tu teléfono!"; font-family: "Pixelify Sans"; font-size: 34px; font-weight: 700; color: Palette.ink; }
-                        Text { text: "Escanea el código con la app de Camzu en tu Android."; font-family: "Pixelify Sans"; font-size: 16px; color: Palette.ink; }
-                        HorizontalLayout {
-                            spacing: 24px;
-                            vertical-stretch: 1;
-                            Rectangle {
-                                width: 280px;
-                                PixelBox {
-                                    fill: Palette.surface;
-                                    VerticalLayout {
-                                        padding: 20px;
-                                        spacing: 12px;
-                                        Rectangle {
-                                            width: 226px; height: 226px;
-                                            border-width: 3px; border-color: Palette.ink;
-                                            Image { source: root.qr-image; width: 100%; height: 100%; image-fit: contain; }
-                                        }
-                                        Rectangle {
-                                            height: 28px;
-                                            background: Palette.yellow;
-                                            border-width: 2px; border-color: Palette.ink;
-                                            Text {
-                                                text: " " + root.host + ":" + root.port + " ";
-                                                font-family: "Silkscreen"; font-size: 10px; color: Palette.ink;
-                                                horizontal-alignment: center; vertical-alignment: center;
-                                            }
-                                        }
-                                        Text {
-                                            text: root.has-qr ? root.pair-token : "CÓDIGO";
-                                            font-family: "Silkscreen"; font-size: 10px; color: Palette.ink;
-                                            horizontal-alignment: center;
-                                        }
-                                        PixelButton {
-                                            text: "Emparejar QR";
-                                            fill: Palette.teal;
-                                            clicked => { root.pair(); }
-                                        }
-                                    }
-                                }
-                            }
-                            Rectangle {
-                                horizontal-stretch: 1;
-                                VerticalLayout {
-                                    spacing: 12px;
-                                    PixelBox {
-                                        fill: Palette.surface;
-                                        height: 190px;
-                                        VerticalLayout {
-                                            padding: 14px; spacing: 6px;
-                                            Text { text: "Cómo conectar"; font-family: "Pixelify Sans"; font-size: 22px; font-weight: 700; color: Palette.ink; }
-                                            HorizontalLayout { spacing: 8px;
-                                                Rectangle { width: 30px; height: 30px; background: Palette.teal; border-width: 2px; border-color: Palette.ink;
-                                                    Text { text: "1"; font-family: "Silkscreen"; font-size: 14px; color: Palette.ink; horizontal-alignment: center; vertical-alignment: center; } }
-                                                Text { text: "Abre Camzu en tu Android"; font-family: "Pixelify Sans"; font-size: 15px; color: Palette.ink; vertical-alignment: center; }
-                                            }
-                                            HorizontalLayout { spacing: 8px;
-                                                Rectangle { width: 30px; height: 30px; background: Palette.pink; border-width: 2px; border-color: Palette.ink;
-                                                    Text { text: "2"; font-family: "Silkscreen"; font-size: 14px; color: Palette.ink; horizontal-alignment: center; vertical-alignment: center; } }
-                                                Text { text: "Toca «Escanear QR» y apunta aquí"; font-family: "Pixelify Sans"; font-size: 15px; color: Palette.ink; vertical-alignment: center; }
-                                            }
-                                            HorizontalLayout { spacing: 8px;
-                                                Rectangle { width: 30px; height: 30px; background: Palette.yellow; border-width: 2px; border-color: Palette.ink;
-                                                    Text { text: "3"; font-family: "Silkscreen"; font-size: 14px; color: Palette.ink; horizontal-alignment: center; vertical-alignment: center; } }
-                                                Text { text: "¡Listo! Elige «Camzu» como cámara"; font-family: "Pixelify Sans"; font-size: 15px; color: Palette.ink; vertical-alignment: center; }
-                                            }
-                                        }
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 12px;
-                                        Image { source: root.connected ? @image-url("../assets/mochi_happy.png") : @image-url("../assets/mochi_sleepy.png"); width: 140px; height: 91px; }
-                                        PixelBox {
-                                            fill: Palette.surface;
-                                            Text { text: root.connected ? "¡Conectado!" : "Esperando conexión… zzz"; font-family: "Pixelify Sans"; font-size: 16px; color: Palette.ink; }
-                                        }
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 4px;
-                                        Text { text: "Modo"; font-family: "Pixelify Sans"; font-size: 16px; font-weight: 700; color: Palette.ink; vertical-alignment: center; }
-                                        Rectangle { width: 64px; height: 34px; background: Palette.teal; border-width: 2px; border-color: Palette.ink;
-                                            Text { text: "WiFi"; font-family: "Silkscreen"; font-size: 11px; color: Palette.ink; horizontal-alignment: center; vertical-alignment: center; } }
-                                        Rectangle { width: 64px; height: 34px; background: Palette.surface; border-width: 2px; border-color: Palette.ink;
-                                            Text { text: "USB"; font-family: "Silkscreen"; font-size: 11px; color: Palette.ink; horizontal-alignment: center; vertical-alignment: center; } }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // TRANSMISIÓN
-                Rectangle {
-                    visible: root.page == 1;
-                    VerticalLayout {
-                        padding: 24px; spacing: 10px;
-                        HorizontalLayout {
-                            Text { text: "Transmitiendo"; font-family: "Pixelify Sans"; font-size: 34px; font-weight: 700; color: Palette.ink; }
-                            Rectangle { horizontal-stretch: 1; }
-                            Rectangle { background: Palette.lavender; border-width: 2px; border-color: Palette.ink;
-                                Text { text: " " + root.device-name + " · " + root.connection-mode + " "; font-family: "Silkscreen"; font-size: 10px; color: Palette.ink; } }
-                        }
-                        HorizontalLayout {
-                            spacing: 24px;
-                            Rectangle {
-                                horizontal-stretch: 1;
-                                background: Palette.night;
-                                border-width: 4px;
-                                border-color: Palette.teal;
-                                vertical-stretch: 1;
-                                for i in 46: Rectangle {
-                                    property <float> fx: Math.mod(i * 0.618 + root.star-progress * (0.21 + Math.mod(i * 0.13, 1.0) * 0.3), 1.0);
-                                    property <float> fy: Math.mod(root.star-progress * (0.45 + Math.mod(i * 0.37, 1.0)) + Math.mod(i * 0.754, 1.0), 1.0);
-                                    x: fx * parent.width;
-                                    y: fy * parent.height;
-                                    width: 3px + Math.mod(i * 0.29, 1.0) * 3px;
-                                    height: self.width;
-                                    background: Math.mod(i, 4) == 0 ? Palette.teal : (Math.mod(i, 4) == 1 ? Palette.pink : (Math.mod(i, 4) == 2 ? Palette.yellow : #ffffff));
-                                }
-                                Image { source: root.frame; width: 100%; height: 100%; image-fit: contain; visible: root.has-frame; }
-                                Rectangle {
-                                    x: 12px; y: 12px;
-                                    background: Palette.surface; border-width: 2px; border-color: Palette.ink;
-                                    Text { text: " " + root.fps + " fps · " + root.resolution + " "; font-family: "Silkscreen"; font-size: 10px; color: Palette.ink; }
-                                }
-                                Rectangle {
-                                    x: parent.width - 96px; y: 12px;
-                                    background: Palette.pink-light; border-width: 2px; border-color: Palette.ink;
-                                    Text { text: " EN VIVO "; font-family: "Silkscreen"; font-size: 10px; color: Palette.ink; }
-                                }
-                            }
-                            Rectangle {
-                                width: 240px;
-                                VerticalLayout {
-                                    spacing: 16px;
-                                    MetricCard { title: "LATENCIA"; value: root.latency-value + " ms"; accent: Palette.teal;
-                                        filled: Math.min(10, Math.max(0, Math.round(root.latency-number / 15))); }
-                                    MetricCard { title: "BITRATE"; value: root.bitrate-value + " Mbps"; accent: Palette.pink;
-                                        filled: Math.min(10, Math.round(root.bitrate-number / 700)); }
-                                    MetricCard { title: "FPS"; value: root.fps-value + " fps"; accent: Palette.yellow;
-                                        filled: Math.min(10, root.fps-value / 3); }
-                                    PixelBox {
-                                        fill: Palette.surface;
-                                        VerticalLayout { padding: 14px; spacing: 8px;
-                                            Text { text: "BATERÍA DEL CEL"; font-family: "Silkscreen"; font-size: 11px; color: Palette.ink; }
-                                            HorizontalLayout { spacing: 6px;
-                                                for i in 5: Image { source: @image-url("../assets/heart.png"); width: 26px; height: 24px; } }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 12px;
-                            PixelButton { text: "Pausar"; fill: Palette.teal; clicked => {} }
-                            VerticalLayout {
-                                width: 24px; height: 34px;
-                                alignment: center;
-                                Image { source: @image-url("../assets/mic.png"); width: 21px; height: 28px; }
-                            }
-                            Rectangle {
-                                width: 64px; height: 34px; background: Palette.surface; border-width: 3px; border-color: Palette.ink;
-                                Rectangle { x: 4px; y: 4px; width: 24px; height: 22px; background: Palette.teal; border-width: 2px; border-color: Palette.ink; }
-                            }
-                            PixelButton { text: "Desconectar"; fill: Palette.pink; clicked => {} }
-                            Rectangle { horizontal-stretch: 1; }
-                            PixelButton { text: "Pedir keyframe"; fill: Palette.surface; clicked => { root.request-keyframe(); } }
-                        }
-                    }
-                }
-
-                // AJUSTES
-                Rectangle {
-                    visible: root.page == 2;
-                    VerticalLayout {
-                        padding: 24px; spacing: 12px;
-                        HorizontalLayout {
-                            Text { text: "Ajustes"; font-family: "Pixelify Sans"; font-size: 34px; font-weight: 700; color: Palette.ink; }
-                            Rectangle { horizontal-stretch: 1; }
-                            Image { source: @image-url("../assets/mochi_happy.png"); width: 88px; height: 57px; }
-                        }
-                        HorizontalLayout {
-                            spacing: 20px;
-                            vertical-stretch: 1;
-                            VerticalLayout {
-                                spacing: 12px;
-                                PixelBox {
-                                    fill: Palette.surface;
-                                    VerticalLayout { padding: 16px; spacing: 8px;
-                                        Text { text: "Video"; font-family: "Pixelify Sans"; font-size: 22px; font-weight: 700; color: Palette.ink; }
-                                        HorizontalLayout { spacing: 8px;
-                                            Text { text: "Resolución"; font-family: "Pixelify Sans"; font-size: 15px; color: Palette.ink; horizontal-alignment: left; }
-                                            Rectangle { width: 70px; height: 28px; border-width: 2px; border-color: Palette.ink; background: Palette.teal;
-                                                Text { text: "720p"; font-family: "Silkscreen"; font-size: 10px; color: Palette.ink; horizontal-alignment: center; vertical-alignment: center; } }
-                                            Rectangle { width: 70px; height: 28px; border-width: 2px; border-color: Palette.ink; background: Palette.surface;
-                                                Text { text: "1080p"; font-family: "Silkscreen"; font-size: 10px; color: Palette.ink; horizontal-alignment: center; vertical-alignment: center; } }
-                                        }
-                                        HorizontalLayout { spacing: 8px;
-                                            Text { text: "FPS"; font-family: "Pixelify Sans"; font-size: 15px; color: Palette.ink; horizontal-alignment: left; }
-                                            Rectangle { width: 70px; height: 28px; border-width: 2px; border-color: Palette.ink; background: Palette.teal;
-                                                Text { text: "30"; font-family: "Silkscreen"; font-size: 10px; color: Palette.ink; horizontal-alignment: center; vertical-alignment: center; } }
-                                            Rectangle { width: 70px; height: 28px; border-width: 2px; border-color: Palette.ink; background: Palette.surface;
-                                                Text { text: "60"; font-family: "Silkscreen"; font-size: 10px; color: Palette.ink; horizontal-alignment: center; vertical-alignment: center; } }
-                                        }
-                                        HorizontalLayout { spacing: 8px;
-                                            Text { text: "Lente"; font-family: "Pixelify Sans"; font-size: 15px; color: Palette.ink; horizontal-alignment: left; }
-                                            Rectangle { width: 70px; height: 28px; border-width: 2px; border-color: Palette.ink; background: Palette.teal;
-                                                Text { text: "Trasera"; font-family: "Silkscreen"; font-size: 10px; color: Palette.ink; horizontal-alignment: center; vertical-alignment: center; } }
-                                            Rectangle { width: 70px; height: 28px; border-width: 2px; border-color: Palette.ink; background: Palette.surface;
-                                                Text { text: "Frontal"; font-family: "Silkscreen"; font-size: 10px; color: Palette.ink; horizontal-alignment: center; vertical-alignment: center; } }
-                                        }
-                                    }
-                                }
-                                PixelBox {
-                                    fill: Palette.surface;
-                                    VerticalLayout { padding: 16px; spacing: 8px;
-                                        Text { text: "General"; font-family: "Pixelify Sans"; font-size: 22px; font-weight: 700; color: Palette.ink; }
-                                        HorizontalLayout { spacing: 8px;
-                                            Text { text: "Idioma"; font-family: "Pixelify Sans"; font-size: 15px; color: Palette.ink; }
-                                            Rectangle { width: 150px; height: 28px; border-width: 2px; border-color: Palette.ink; background: Palette.surface;
-                                                Text { text: "Español"; font-family: "Silkscreen"; font-size: 10px; color: Palette.ink; horizontal-alignment: center; vertical-alignment: center; } }
-                                        }
-                                        Text { text: "Versión 0.1.0"; font-family: "Pixelify Sans"; font-size: 14px; color: Palette.ink; }
-                                    }
-                                }
-                            }
-                            VerticalLayout {
-                                spacing: 12px;
-                                PixelBox {
-                                    fill: Palette.surface;
-                                    VerticalLayout { padding: 16px; spacing: 8px;
-                                        Text { text: "Audio"; font-family: "Pixelify Sans"; font-size: 22px; font-weight: 700; color: Palette.ink; }
-                                        HorizontalLayout { spacing: 8px;
-                                            Text { text: "Micrófono"; font-family: "Pixelify Sans"; font-size: 15px; color: Palette.ink; }
-                                            Rectangle { width: 50px; height: 28px; border-width: 2px; border-color: Palette.ink; background: Palette.teal;
-                                                Text { text: "[x]"; font-family: "Silkscreen"; font-size: 10px; color: Palette.ink; horizontal-alignment: center; vertical-alignment: center; } }
-                                        }
-                                        HorizontalLayout { spacing: 8px;
-                                            Text { text: "Reducir ruido"; font-family: "Pixelify Sans"; font-size: 15px; color: Palette.ink; }
-                                            Rectangle { width: 50px; height: 28px; border-width: 2px; border-color: Palette.ink; background: Palette.surface;
-                                                Text { text: "[ ]"; font-family: "Silkscreen"; font-size: 10px; color: Palette.ink; horizontal-alignment: center; vertical-alignment: center; } }
-                                        }
-                                    }
-                                }
-                                PixelBox {
-                                    fill: Palette.surface;
-                                    VerticalLayout { padding: 16px; spacing: 8px;
-                                        Text { text: "Ahorro"; font-family: "Pixelify Sans"; font-size: 22px; font-weight: 700; color: Palette.ink; }
-                                        HorizontalLayout { spacing: 8px;
-                                            Text { text: "Pantalla apagada"; font-family: "Pixelify Sans"; font-size: 15px; color: Palette.ink; }
-                                            Rectangle { width: 50px; height: 28px; border-width: 2px; border-color: Palette.ink; background: Palette.teal;
-                                                Text { text: "[x]"; font-family: "Silkscreen"; font-size: 10px; color: Palette.ink; horizontal-alignment: center; vertical-alignment: center; } }
-                                        }
-                                        HorizontalLayout { spacing: 8px;
-                                            Text { text: "Bajar calidad si calienta"; font-family: "Pixelify Sans"; font-size: 15px; color: Palette.ink; }
-                                            Rectangle { width: 50px; height: 28px; border-width: 2px; border-color: Palette.ink; background: Palette.surface;
-                                                Text { text: "[ ]"; font-family: "Silkscreen"; font-size: 10px; color: Palette.ink; horizontal-alignment: center; vertical-alignment: center; } }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+            Image {
+                x: 16px; y: 11px; width: 22px; height: 18px;
+                source: @image-url("../assets/paw_s.png");
+                colorize: Palette.teal;
+                image-rendering: pixelated;
             }
+            Text { font-family: "Silkscreen"; vertical-alignment: center;
+                x: 48px; y: 11px; height: 18px;
+                text: "CAMZU";
+                font-size: 14px;
+                font-weight: 700;
+                color: Palette.surface;
+            }
+            WinButton {
+                x: parent.width - 138px;
+                icon: @image-url("../assets/win_min.png");
+                icon-h: 2px;
+                clicked => { root.minimize(); }
+            }
+            WinButton {
+                x: parent.width - 92px;
+                icon: @image-url("../assets/win_max.png");
+                clicked => { root.maximize(); }
+            }
+            WinButton {
+                x: parent.width - 46px;
+                icon: @image-url("../assets/win_close.png");
+                hover-bg: Palette.pink;
+                clicked => { root.close-window(); }
+            }
+        }
+
+        // Anillo exterior: da el radio interior de 8px a las esquinas inferiores.
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: 12px;
+            border-width: 4px;
+            border-color: Palette.ink;
         }
     }
-}
 }
