@@ -14,9 +14,9 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use tracing::debug;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetWindowLongPtrW, HWND_TOP, IsZoomed, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-    SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WS_CAPTION,
+    CallWindowProcW, GWL_STYLE, GWLP_WNDPROC, GetWindowLongPtrW, HWND_TOP, IsZoomed, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, WM_NCACTIVATE, WM_NCCALCSIZE, WS_CAPTION,
 };
 
 slint::include_modules!();
@@ -38,6 +38,66 @@ fn hwnd_of(window: &slint::Window) -> Option<windows_sys::Win32::Foundation::HWN
         }
         _ => None,
     }
+}
+
+static ORIGINAL_PROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Evita que Windows dibuje el área no cliente (la barra nativa que aparecía con Alt+Tab).
+unsafe extern "system" fn frameless_proc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    // SAFETY: ORIGINAL_PROC solo contiene el WNDPROC devuelto por SetWindowLongPtrW
+    // tras instalar el subclass; mientras esta función pueda llamarse, es distinto de 0.
+    let original: windows_sys::Win32::UI::WindowsAndMessaging::WNDPROC =
+        unsafe { std::mem::transmute(ORIGINAL_PROC.load(std::sync::atomic::Ordering::Relaxed)) };
+    // SAFETY: hwnd es válido mientras la ventana exista y el WNDPROC original es válido;
+    // se reenvían los mismos argumentos (lParam = -1 en WM_NCACTIVATE es valor válido).
+    unsafe {
+        match msg {
+            // Sin área no cliente: todo el rectángulo de la ventana es cliente.
+            WM_NCCALCSIZE if wparam != 0 && IsZoomed(hwnd) == 0 => return 0,
+            // lParam = -1: no repintar la barra al activar/desactivar.
+            WM_NCACTIVATE => return CallWindowProcW(original, hwnd, msg, wparam, -1),
+            _ => {}
+        }
+        CallWindowProcW(original, hwnd, msg, wparam, lparam)
+    }
+}
+
+fn install_frameless_proc(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use std::sync::atomic::Ordering;
+    if ORIGINAL_PROC.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    // SAFETY: hwnd es un HWND válido de la ventana Slint; el cast del WNDPROC a
+    // puntero y luego a isize es la forma definida por la API Win32 de pasar un
+    // puntero a función a SetWindowLongPtrW (GWLP_WNDPROC).
+    unsafe {
+        let old = SetWindowLongPtrW(
+            hwnd,
+            GWLP_WNDPROC,
+            frameless_proc as *const () as usize as isize,
+        );
+        ORIGINAL_PROC.store(old, Ordering::Relaxed);
+        SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+fn has_native_caption(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+    // SAFETY: hwnd es válido mientras la ventana exista y GetWindowLongPtrW con
+    // GWL_STYLE solo consulta el estilo, sin modificar la ventana.
+    unsafe { (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION as isize) == WS_CAPTION as isize }
 }
 
 /// Quita la barra de título nativa: la app dibuja la suya propia.
@@ -139,7 +199,6 @@ pub fn run(
     let pairing_port = ctx.port;
     let mut paired_once = false;
     let mut star_progress = 0.0f32;
-    let mut titlebar_hidden = false;
 
     let timer = slint::Timer::default();
     timer.start(
@@ -149,12 +208,15 @@ pub fn run(
             let Some(ui) = ui.upgrade() else {
                 return;
             };
-            if !titlebar_hidden {
-                let window = ui.window();
-                if hwnd_of(window).is_some() {
-                    hide_native_titlebar(window);
-                    titlebar_hidden = true;
-                }
+            // Windows (winit) puede devolver el estilo con barra nativa al activar la ventana
+            // (Alt+Tab, restaurar...). Se comprueba cada tick y se vuelve a quitar.
+            if let Some(hwnd) = hwnd_of(ui.window()) {
+                install_frameless_proc(hwnd);
+            }
+            if let Some(hwnd) = hwnd_of(ui.window())
+                && has_native_caption(hwnd)
+            {
+                hide_native_titlebar(ui.window());
             }
             star_progress = (star_progress + 0.0025) % 1.0;
             ui.set_star_progress(star_progress);
