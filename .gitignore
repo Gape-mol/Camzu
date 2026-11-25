@@ -17,3 +17,7 @@ android/local.properties
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Copias locales (por ejemplo, respaldos del repo)
+*.7z
+*.zip
