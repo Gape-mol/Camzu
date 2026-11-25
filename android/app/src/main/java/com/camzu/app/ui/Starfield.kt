@@ -33,16 +33,25 @@ private val stars = List(46) { index ->
     )
 }
 
-/** Fondo "espacial": puntitos que bajan de arriba, con algunos ya repartidos. */
+/** Fondo "espacial": puntitos que bajan de arriba, con algunos ya repartidos.
+ *
+ * Con `animated = false` no se crea la transición infinita: mientras se
+ * transmite no se dibuja a 60 fps (§3.2 del plan de rendimiento).
+ */
 @Composable
-fun Starfield(modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "starfield")
-    val progress by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(7000, easing = LinearEasing)),
-        label = "star-progress",
-    )
+fun Starfield(modifier: Modifier = Modifier, animated: Boolean = true) {
+    val progress = if (animated) {
+        val transition = rememberInfiniteTransition(label = "starfield")
+        val value by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(7000, easing = LinearEasing)),
+            label = "star-progress",
+        )
+        value
+    } else {
+        0.25f
+    }
 
     Canvas(modifier = modifier) {
         stars.forEach { star ->

@@ -5,7 +5,12 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.Image
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -18,14 +23,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,16 +35,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import com.camzu.app.data.SettingsStore
 import com.camzu.app.ui.CamzuColors
 import com.camzu.app.ui.CamzuTheme
+import com.camzu.app.ui.ChipButton
+import com.camzu.app.ui.PixText
+import com.camzu.app.ui.PixelButton
+import com.camzu.app.ui.Pixelify
+import com.camzu.app.ui.Sprite
 import com.camzu.app.ui.Starfield
+import com.camzu.app.ui.pixelBox
 import com.google.zxing.BarcodeFormat
 import com.journeyapps.barcodescanner.BarcodeView
 import com.journeyapps.barcodescanner.DefaultDecoderFactory
@@ -75,6 +82,7 @@ class QrScannerActivity : ComponentActivity() {
                     ScannerScreen(
                         onCancel = { finish() },
                         onManual = { code -> returnResult(code) },
+                        onTorch = { on -> barcodeView.setTorch(on) },
                         preview = { modifier -> AndroidView(factory = { barcodeView }, modifier = modifier) },
                     )
                 }
@@ -106,120 +114,144 @@ class QrScannerActivity : ComponentActivity() {
 private fun ScannerScreen(
     onCancel: () -> Unit,
     onManual: (String) -> Unit,
+    onTorch: (Boolean) -> Unit,
     preview: @Composable (Modifier) -> Unit,
 ) {
     var showManual by remember { mutableStateOf(false) }
     var code by remember { mutableStateOf("") }
+    var torch by remember { mutableStateOf(false) }
+
+    val scan = rememberInfiniteTransition(label = "scan-line")
+    val linePosition by scan.animateFloat(
+        initialValue = 0.12f,
+        targetValue = 0.88f,
+        animationSpec = infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Reverse),
+        label = "scan-position",
+    )
 
     Box(modifier = Modifier.fillMaxSize()) {
         preview(Modifier.fillMaxSize())
+        // Velo oscuro para que el texto y el marco se lean sobre la cámara.
+        Box(Modifier.fillMaxSize().background(CamzuColors.Night.copy(alpha = 0.55f)))
         Starfield(Modifier.fillMaxSize())
 
-        Column(modifier = Modifier.fillMaxSize().padding(20.dp)) {
+        Column(modifier = Modifier.fillMaxSize().systemBarsPadding().padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "Escanear el QR",
-                    style = MaterialTheme.typography.headlineSmall.copy(color = Color.White),
-                )
+                PixText("Escanea el QR", size = 26.sp, weight = FontWeight.Bold, color = CamzuColors.Surface)
                 Spacer(Modifier.weight(1f))
-                PixelButton("CANCELAR", CamzuColors.PinkLight, onClick = { onCancel() })
+                ChipButton("CANCELAR", CamzuColors.PinkLight, onClick = onCancel)
             }
-            Text(
+            PixText(
                 "Apunta al código que aparece en tu PC",
-                style = MaterialTheme.typography.bodyLarge.copy(color = CamzuColors.Teal),
-                modifier = Modifier.padding(top = 6.dp),
+                size = 16.sp,
+                color = CamzuColors.Teal,
+                modifier = Modifier.padding(top = 8.dp),
             )
 
+            // Marco de escaneo: esquinas verde azulado y línea rosa que sube y baja.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .drawBehind {
+                        val frame = minOf(size.width, size.height, 270.dp.toPx())
+                        val left = (size.width - frame) / 2f
+                        val top = (size.height - frame) / 2f
+                        val right = left + frame
+                        val bottom = top + frame
+                        val len = 44.dp.toPx()
+                        val thick = 6.dp.toPx()
                         val teal = CamzuColors.Teal
-                        val w = size.width
-                        val h = size.height
-                        val inset = 40f
-                        val len = 60f
-                        listOf(
-                            Offset(inset, inset) to Offset(inset + len, inset),
-                            Offset(inset, inset) to Offset(inset, inset + len),
-                            Offset(w - inset, inset) to Offset(w - inset - len, inset),
-                            Offset(w - inset, inset) to Offset(w - inset, inset + len),
-                            Offset(inset, h - inset) to Offset(inset + len, h - inset),
-                            Offset(inset, h - inset) to Offset(inset, h - inset - len),
-                            Offset(w - inset, h - inset) to Offset(w - inset - len, h - inset),
-                            Offset(w - inset, h - inset) to Offset(w - inset, h - inset - len),
-                        ).forEach { (a, b) -> drawLine(teal, a, b, 8f) }
-                        drawLine(CamzuColors.Pink, Offset(inset, h / 2), Offset(w - inset, h / 2), 6f)
+                        fun bar(x: Float, y: Float, w: Float, h: Float) =
+                            drawRect(teal, Offset(x, y), androidx.compose.ui.geometry.Size(w, h))
+                        // arriba-izquierda
+                        bar(left, top, len, thick); bar(left, top, thick, len)
+                        // arriba-derecha
+                        bar(right - len, top, len, thick); bar(right - thick, top, thick, len)
+                        // abajo-izquierda
+                        bar(left, bottom - thick, len, thick); bar(left, bottom - len, thick, len)
+                        // abajo-derecha
+                        bar(right - len, bottom - thick, len, thick); bar(right - thick, bottom - len, thick, len)
+                        val y = top + frame * linePosition
+                        drawRect(
+                            CamzuColors.Pink,
+                            Offset(left + 8.dp.toPx(), y - 3.dp.toPx()),
+                            androidx.compose.ui.geometry.Size(frame - 16.dp.toPx(), 6.dp.toPx()),
+                        )
                     },
             )
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Image(
-                    painter = painterResource(R.drawable.mochi_happy),
-                    contentDescription = "Mochi",
-                    modifier = Modifier.size(72.dp),
-                )
-                Text(
-                    stringResource(R.string.qr_prompt),
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodyMedium,
+                Sprite(R.drawable.mochi_happy, 88.dp, 57.dp)
+                Box(
                     modifier = Modifier
+                        .padding(start = 10.dp)
                         .background(CamzuColors.Surface)
                         .border(3.dp, CamzuColors.Ink)
-                        .padding(10.dp)
-                        .weight(1f),
-                )
-                PixelButton("LINTERNA", CamzuColors.Yellow, onClick = {}) {
-                    // Linterna: se conectará en el siguiente hito.
-                }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) { PixText("¡Casi!", size = 16.sp, weight = FontWeight.Medium) }
+                Spacer(Modifier.weight(1f))
+                ChipButton("LINTERNA", CamzuColors.Yellow, onClick = {
+                    torch = !torch
+                    onTorch(torch)
+                })
             }
-            Spacer(Modifier.height(10.dp))
-            PixelButton("Ingresar código a mano", CamzuColors.Surface, onClick = { showManual = true })
+            Spacer(Modifier.height(14.dp))
+            PixelButton(
+                "Ingresar código a mano",
+                onClick = { showManual = true },
+                fill = CamzuColors.Surface,
+                modifier = Modifier.fillMaxWidth(),
+                textSize = 18.sp,
+            )
         }
 
         if (showManual) {
-            AlertDialog(
-                onDismissRequest = { showManual = false },
-                containerColor = CamzuColors.Surface,
-                title = { Text("Ingresar código", style = MaterialTheme.typography.titleMedium) },
-                text = {
-                    OutlinedTextField(
+            Dialog(onDismissRequest = { showManual = false }) {
+                Column(
+                    modifier = Modifier
+                        .padding(end = 6.dp, bottom = 6.dp)
+                        .pixelBox(shadow = 6.dp)
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    PixText("Ingresar código", size = 22.sp, weight = FontWeight.Bold)
+                    PixText("Pega el enlace camzu://pair?… de tu PC", size = 14.sp, color = CamzuColors.Soft)
+                    BasicTextField(
                         value = code,
                         onValueChange = { code = it },
-                        label = { Text("camzu://pair?...") },
                         singleLine = true,
+                        textStyle = TextStyle(fontFamily = Pixelify, fontSize = 16.sp, color = CamzuColors.Ink),
+                        cursorBrush = SolidColor(CamzuColors.Ink),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(CamzuColors.TealSoft)
+                            .border(2.dp, CamzuColors.Ink)
+                            .padding(12.dp),
                     )
-                },
-                confirmButton = {
-                    Button(onClick = {
-                        showManual = false
-                        onManual(code.trim())
-                    }) { Text("Aceptar") }
-                },
-                dismissButton = {
-                    Button(onClick = { showManual = false }) { Text("Cancelar") }
-                },
-            )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        PixelButton(
+                            "Cancelar",
+                            onClick = { showManual = false },
+                            fill = CamzuColors.Surface,
+                            modifier = Modifier.weight(1f),
+                            height = 48.dp,
+                            textSize = 16.sp,
+                        )
+                        PixelButton(
+                            "Aceptar",
+                            onClick = {
+                                showManual = false
+                                onManual(code.trim())
+                            },
+                            fill = CamzuColors.Teal,
+                            modifier = Modifier.weight(1f),
+                            height = 48.dp,
+                            textSize = 16.sp,
+                        )
+                    }
+                }
+            }
         }
-    }
-}
-
-@Composable
-private fun PixelButton(
-    text: String,
-    container: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    content: (@Composable () -> Unit)? = null,
-) {
-    Button(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(0.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = container, contentColor = CamzuColors.Ink),
-        border = androidx.compose.foundation.BorderStroke(3.dp, CamzuColors.Ink),
-    ) {
-        if (content != null) content() else Text(text, style = MaterialTheme.typography.labelLarge)
     }
 }

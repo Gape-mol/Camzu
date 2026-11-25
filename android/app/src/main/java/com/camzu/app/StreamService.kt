@@ -7,11 +7,14 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.media.MediaCodec
+import android.media.MediaCodecInfo
 import android.media.MediaFormat
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import android.view.Surface
 import androidx.camera.core.Camera
@@ -32,9 +35,11 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.PriorityBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Servicio en primer plano: cámara → MediaCodec H.264 → TCP.
@@ -46,6 +51,8 @@ class StreamService : Service() {
     private val sequence = AtomicInteger(0)
     private val writeLock = Any()
     private val cameraExecutor = Executors.newSingleThreadExecutor()
+    /** Serializa Pause/Resume: liberar cámara bloquea, pero nunca al hilo lector. */
+    private val lifecycleExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile private var socket: Socket? = null
@@ -53,6 +60,36 @@ class StreamService : Service() {
     @Volatile private var encoder: MediaCodec? = null
     @Volatile private var inputSurface: Surface? = null
     @Volatile private var cameraProvider: ProcessCameraProvider? = null
+    @Volatile private var cameraStarting = false
+    /** El desktop pidió pausar: no se envían VideoFrame y la cámara está liberada. */
+    @Volatile private var paused = false
+    @Volatile private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var wifiLock: WifiManager.WifiLock? = null
+    /** Se cuenta al cerrar la conexión para no hacer polling cada 50 ms. */
+    @Volatile private var connectionLatch: CountDownLatch? = null
+
+    /** Un solo escritor: las respuestas de control pasan delante del vídeo. */
+    private data class PongInfo(val pingId: Int, val echoUs: Long, val seq: Int)
+
+    private data class OutPacket(
+        val priority: Int,
+        val order: Long,
+        val keyframe: Boolean,
+        val bytes: ByteArray,
+        val pong: PongInfo? = null,
+    ) : Comparable<OutPacket> {
+        override fun compareTo(other: OutPacket): Int =
+            compareBy<OutPacket>({ it.priority }, { it.order }).compare(this, other)
+    }
+
+    private val outQueue = PriorityBlockingQueue<OutPacket>(16)
+    private val packetOrder = AtomicLong()
+    private val videoPending = AtomicBoolean(false)
+    @Volatile private var awaitingIdr = false
+    @Volatile private var awaitingIdrSinceMs = 0L
+    @Volatile private var lastKeyframeRequestMs = 0L
+    private val currentBitrate = AtomicInteger(BITRATE_BPS)
+    @Volatile private var lastBitrateRecoveryMs = 0L
     @Volatile private var configSent = false
     @Volatile private var connected = false
     @Volatile private var ackPayload: ByteArray = ByteArray(0)
@@ -109,6 +146,7 @@ class StreamService : Service() {
     override fun onDestroy() {
         stopStreaming()
         cameraExecutor.shutdown()
+        lifecycleExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -133,12 +171,140 @@ class StreamService : Service() {
         }
         streamFps = SettingsStore.fps(this)
         streamFront = SettingsStore.camera(this) == "front"
+        currentBitrate.set(targetBitrate())
         configSent = false
-        Thread({ runStream(host, port, token) }, "camzu-stream").start()
+        acquireLocks()
+        if (SettingsStore.flag(this, "screen_off", false)) {
+            try {
+                startActivity(
+                    Intent(this, ScreenOffActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "No se pudo mostrar el overlay de pantalla apagada", e)
+            }
+        }
+        Thread(
+            {
+                try {
+                    runStream(host, port, token)
+                } finally {
+                    releaseLocks()
+                }
+            },
+            "camzu-stream",
+        ).start()
+        Thread({ writerLoop() }, "camzu-writer").start()
+    }
+
+    /** Único hilo que escribe en el socket (§3.6). */
+    private fun writerLoop() {
+        while (running.get()) {
+            val now = System.currentTimeMillis()
+            if (now - lastBitrateRecoveryMs >= BITRATE_RECOVERY_MS) {
+                lastBitrateRecoveryMs = now
+                val target = targetBitrate()
+                val current = currentBitrate.get()
+                if (current < target) setBitrate(minOf(target, (current * 1.1f).toInt()))
+            }
+            val packet = try {
+                outQueue.poll(200, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                break
+            } ?: continue
+            val stream = output ?: continue
+            // El PTS del Pong se toma al escribir, no al encolar: si espera
+            // detrás de un frame de vídeo, el desfase del reloj saldría mal.
+            val bytes = packet.pong?.let { info ->
+                ProtocolCodec.pong(info.pingId, info.echoUs, info.seq, lastFrameTimestampUs)
+            } ?: packet.bytes
+            try {
+                synchronized(writeLock) {
+                    stream.write(bytes)
+                    stream.flush()
+                }
+            } catch (e: Exception) {
+                if (running.get()) Log.w(TAG, "Error escribiendo en el socket: ${e.message}")
+                connected = false
+                connectionLatch?.countDown()
+                continue
+            }
+            if (packet.priority == PRIORITY_VIDEO) {
+                videoPending.set(false)
+                if (packet.keyframe) awaitingIdr = false
+            }
+        }
+    }
+
+    private fun enqueue(
+        bytes: ByteArray,
+        priority: Int,
+        keyframe: Boolean = false,
+        pong: PongInfo? = null,
+    ) {
+        outQueue.put(OutPacket(priority, packetOrder.getAndIncrement(), keyframe, bytes, pong))
+    }
+
+    /** Pong con PTS fresco en el momento de escribirlo (§11.2). */
+    private fun writePong(pingId: Int, echoUs: Long) {
+        enqueue(ByteArray(0), PRIORITY_CONTROL, pong = PongInfo(pingId, echoUs, nextSeq()))
+    }
+
+    /** Mantiene CPU y Wi-Fi despiertos con la pantalla apagada (§3.3). */
+    private fun acquireLocks() {
+        if (wakeLock != null) return
+        try {
+            wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Camzu:stream")
+                .apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+        } catch (e: Exception) {
+            Log.w(TAG, "No se pudo adquirir el wake lock", e)
+        }
+        try {
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL
+            }
+            wifiLock = (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)
+                .createWifiLock(mode, "Camzu:wifi")
+                .apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+        } catch (e: Exception) {
+            Log.w(TAG, "No se pudo adquirir el wifi lock", e)
+        }
+    }
+
+    private fun releaseLocks() {
+        wakeLock?.let { lock ->
+            try {
+                if (lock.isHeld) lock.release()
+            } catch (e: Exception) {
+                Log.w(TAG, "Error liberando wake lock", e)
+            }
+        }
+        wakeLock = null
+        wifiLock?.let { lock ->
+            try {
+                if (lock.isHeld) lock.release()
+            } catch (e: Exception) {
+                Log.w(TAG, "Error liberando wifi lock", e)
+            }
+        }
+        wifiLock = null
     }
 
     private fun stopStreaming() {
         if (!running.getAndSet(false)) return
+        releaseLocks()
+        connectionLatch?.countDown()
+        sendBroadcast(Intent(ScreenOffActivity.ACTION_EXIT))
         try {
             socket?.close()
         } catch (e: Exception) {
@@ -179,9 +345,8 @@ class StreamService : Service() {
             val ok = tryOnce(host, port, token)
             if (ok) {
                 attempt = 0
-                while (running.get() && connected) {
-                    Thread.sleep(50)
-                }
+                // El hilo lector (o un error de escritura) despierta la espera.
+                connectionLatch?.await()
             }
             if (!running.get()) break
             releaseCameraAndEncoder()
@@ -206,13 +371,31 @@ class StreamService : Service() {
             connection.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
             socket = connection
             output = connection.getOutputStream()
+            // Nada de la conexión anterior debe escribirse en el socket nuevo.
+            outQueue.clear()
+            packetOrder.set(0)
+            videoPending.set(false)
+            awaitingIdr = false
             ackStatus = -1
             ackPayload = ByteArray(0)
+            paused = false
             connected = true
 
             val ackLatch = CountDownLatch(1)
+            // El desktop envía Pause o Resume tras el HelloAck (§10.2). Se espera
+            // un máximo de 500 ms para no encender la cámara si no hace falta.
+            val initialControl = CountDownLatch(1)
+            val latch = CountDownLatch(1)
+            connectionLatch = latch
             val reader = Thread(
-                { readLoop(DataInputStream(connection.getInputStream()), ackLatch) },
+                {
+                    readLoop(
+                        DataInputStream(connection.getInputStream()),
+                        ackLatch,
+                        initialControl,
+                        latch,
+                    )
+                },
                 "camzu-reader",
             )
             reader.isDaemon = true
@@ -243,12 +426,20 @@ class StreamService : Service() {
                 }
             }
             releaseCameraAndEncoder()
-            startCameraAndEncoder()
+            if (!initialControl.await(INITIAL_CONTROL_WAIT_MS, TimeUnit.MILLISECONDS) && !paused) {
+                // Desktop antiguo o sin CAP_PAUSE: comportamiento original.
+                startCameraAndEncoder()
+            }
             Log.i(TAG, "Conectado; reanudación ${if (resume != null) "sí" else "no"}")
             true
         } catch (e: Exception) {
             Log.w(TAG, "No se pudo conectar: ${e.message}")
             connected = false
+            try {
+                connection.close()
+            } catch (_: Exception) {
+            }
+            connectionLatch?.countDown()
             false
         }
     }
@@ -276,6 +467,7 @@ class StreamService : Service() {
                 Log.w(TAG, "Error liberando encoder", e)
             }
             encoder = null
+            cameraStarting = false
             configSent = false
             done.countDown()
         }
@@ -286,7 +478,12 @@ class StreamService : Service() {
         }
     }
 
-    private fun readLoop(input: DataInputStream, ackLatch: CountDownLatch) {
+    private fun readLoop(
+        input: DataInputStream,
+        ackLatch: CountDownLatch,
+        initialControl: CountDownLatch,
+        connectionLatch: CountDownLatch,
+    ) {
         while (running.get()) {
             try {
                 val headerBytes = ByteArray(Protocol.HEADER_LEN)
@@ -305,15 +502,32 @@ class StreamService : Service() {
                         val (pingId, echoUs) = ProtocolCodec.pongFields(payload) ?: continue
                         // Usamos el reloj de la cámara para que el offset sirva
                         // al compararlo con el PTS de los frames (≤ 1 frame de error).
-                        write(ProtocolCodec.pong(pingId, echoUs, nextSeq(), lastFrameTimestampUs))
+                        writePong(pingId, echoUs)
                     }
                     Protocol.TYPE_CONTROL -> {
                         // Un CONTROL con flag RESPONSE es la respuesta a nuestro
                         // propio mensaje: no hay que volver a responderlo.
                         if (header.flags.toInt() and Protocol.FLAG_RESPONSE.toInt() != 0) continue
                         val (op, requestId) = ProtocolCodec.controlFields(payload) ?: continue
-                        if (op == 0x01.toByte()) requestKeyframe()
-                        write(ProtocolCodec.controlResponse(op, 0, requestId, nextSeq()))
+                        val status = when (op) {
+                            Protocol.CONTROL_REQUEST_KEYFRAME -> {
+                                Log.i(TAG, "Control RequestKeyframe recibido")
+                                requestKeyframe()
+                                0
+                            }
+                            Protocol.CONTROL_PAUSE -> {
+                                initialControl.countDown()
+                                applyStreamControl(paused = true)
+                                0
+                            }
+                            Protocol.CONTROL_RESUME -> {
+                                initialControl.countDown()
+                                applyStreamControl(paused = false)
+                                0
+                            }
+                            else -> 1
+                        }
+                        write(ProtocolCodec.controlResponse(op, status.toByte(), requestId, nextSeq()))
                     }
                     Protocol.TYPE_BYE -> {
                         Log.i(TAG, "El desktop envió Bye; reconectando")
@@ -328,9 +542,33 @@ class StreamService : Service() {
         }
         connected = false
         ackLatch.countDown()
+        connectionLatch.countDown()
+    }
+
+    /**
+     * Aplica Pause/Resume sin bloquear el hilo lector. Liberar la cámara puede
+     * tardar hasta 2 s, así que el trabajo pesado va a `lifecycleExecutor`.
+     * Ambas operaciones son idempotentes (§10.2).
+     */
+    private fun applyStreamControl(paused: Boolean) {
+        Log.i(TAG, if (paused) "Control Pause recibido" else "Control Resume recibido")
+        this.paused = paused
+        if (paused) {
+            lifecycleExecutor.execute {
+                // Si llegó un Resume mientras esperábamos, no liberamos nada.
+                if (this.paused) releaseCameraAndEncoder()
+            }
+        } else {
+            lifecycleExecutor.execute {
+                if (!this.paused && running.get()) startCameraAndEncoder()
+            }
+        }
     }
 
     private fun requestKeyframe() {
+        val now = System.currentTimeMillis()
+        if (now - lastKeyframeRequestMs < KEYFRAME_MIN_INTERVAL_MS) return
+        lastKeyframeRequestMs = now
         val codec = encoder ?: return
         try {
             val params = android.os.Bundle()
@@ -347,6 +585,8 @@ class StreamService : Service() {
      * de la cámara y el codec recibe exactamente el formato que espera.
      */
     private fun startCameraAndEncoder() {
+        if (encoder != null || cameraStarting || !running.get()) return
+        cameraStarting = true
         mainHandler.post {
             val future = ProcessCameraProvider.getInstance(applicationContext)
             future.addListener(
@@ -362,9 +602,30 @@ class StreamService : Service() {
                             streamHeight,
                         )
                         // Con Surface de entrada no se fija KEY_COLOR_FORMAT.
-                        format.setInteger(MediaFormat.KEY_BIT_RATE, BITRATE_BPS)
+                        val bitrate = targetBitrate()
+                        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                         format.setInteger(MediaFormat.KEY_FRAME_RATE, streamFps)
-                        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                        val caps = codec.codecInfo
+                            ?.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                            ?.encoderCapabilities
+                        if (caps?.isBitrateModeSupported(
+                                MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
+                            ) == true
+                        ) {
+                            format.setInteger(
+                                MediaFormat.KEY_BITRATE_MODE,
+                                MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR,
+                            )
+                        }
+                        format.setInteger(MediaFormat.KEY_PRIORITY, 0) // tiempo real
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                        }
+                        // No fijamos KEY_PREPEND_HEADER_TO_SYNC_FRAMES: no todos los
+                        // codecs lo soportan y sendVideoFrame ya añade SPS/PPS al IDR.
+                        // Tampoco KEY_LATENCY: en el Motorola desplaza el PTS del
+                        // encoder y rompe la latencia medida por el desktop.
                         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                         // createInputSurface solo es válido en estado CONFIGURED.
                         val surface = codec.createInputSurface()
@@ -374,9 +635,16 @@ class StreamService : Service() {
                         encodedWidth = streamWidth
                         encodedHeight = streamHeight
 
-                        val preview = Preview.Builder()
+                        val previewBuilder = Preview.Builder()
                             .setTargetRotation(Surface.ROTATION_0)
-                            .build()
+                        try {
+                            previewBuilder.setTargetFrameRate(
+                                android.util.Range(streamFps, streamFps),
+                            )
+                        } catch (e: Exception) {
+                            Log.w(TAG, "El sensor no soporta $streamFps fps fijos", e)
+                        }
+                        val preview = previewBuilder.build()
                         preview.setSurfaceProvider { request ->
                             request.provideSurface(surface, cameraExecutor) { result ->
                                 Log.d(TAG, "surface conectada: ${result.resultCode}")
@@ -413,6 +681,8 @@ class StreamService : Service() {
                     } catch (e: Exception) {
                         Log.e(TAG, "No se pudo iniciar la cámara/encoder", e)
                         stopStreaming()
+                    } finally {
+                        cameraStarting = false
                     }
                 },
                 ContextCompat.getMainExecutor(applicationContext),
@@ -439,7 +709,7 @@ class StreamService : Service() {
                                     encodedWidth,
                                     encodedHeight,
                                     streamFps,
-                                    BITRATE_BPS,
+                                    targetBitrate(),
                                     sps,
                                     pps,
                                     nextSeq(),
@@ -478,6 +748,25 @@ class StreamService : Service() {
         }
     }
 
+    /** Aproximación simple: 720p ≈ 2 Mbps, 1080p ≈ 4 Mbps (§3.4). */
+    private fun targetBitrate(): Int = if (streamWidth * streamHeight >= 1920 * 1080) {
+        4_000_000
+    } else {
+        BITRATE_BPS
+    }
+
+    private fun setBitrate(bps: Int) {
+        val codec = encoder ?: return
+        try {
+            val params = android.os.Bundle()
+            params.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bps)
+            codec.setParameters(params)
+            currentBitrate.set(bps)
+        } catch (e: Exception) {
+            Log.w(TAG, "No se pudo ajustar el bitrate a $bps", e)
+        }
+    }
+
     private fun extractCsd(format: MediaFormat, key: String): ByteArray? {
         val buffer = try {
             format.getByteBuffer(key)
@@ -496,6 +785,22 @@ class StreamService : Service() {
     }
 
     private fun sendVideoFrame(data: ByteArray, keyframe: Boolean, timestampUs: Long) {
+        // Tras un Pause no debe salir ningún VideoFrame aunque el encoder tarde
+        // en parar (§10.2).
+        if (paused) return
+        // Cola de vídeo de capacidad 1: si el escritor va lento se descarta el
+        // frame nuevo y se pide un IDR en vez de acumular latencia (§14.4).
+        if (awaitingIdr && !keyframe) {
+            if (System.currentTimeMillis() - awaitingIdrSinceMs < IDR_WAIT_TIMEOUT_MS) return
+            awaitingIdr = false
+        }
+        if (!videoPending.compareAndSet(false, true)) {
+            awaitingIdr = true
+            awaitingIdrSinceMs = System.currentTimeMillis()
+            setBitrate(maxOf(MIN_BITRATE_BPS, (currentBitrate.get() * 0.75f).toInt()))
+            requestKeyframe()
+            return
+        }
         var payload = ensureAnnexB(data)
         var flags = 0.toByte()
         if (keyframe && sps.isNotEmpty() && pps.isNotEmpty()) {
@@ -504,7 +809,11 @@ class StreamService : Service() {
             }
             flags = (Protocol.FLAG_KEYFRAME.toInt() or Protocol.FLAG_PARAM_SETS.toInt()).toByte()
         }
-        write(ProtocolCodec.frame(Protocol.TYPE_VIDEO_FRAME, flags, nextSeq(), timestampUs, payload))
+        enqueue(
+            ProtocolCodec.frame(Protocol.TYPE_VIDEO_FRAME, flags, nextSeq(), timestampUs, payload),
+            PRIORITY_VIDEO,
+            keyframe,
+        )
     }
 
     private fun ensureAnnexB(data: ByteArray): ByteArray {
@@ -539,18 +848,8 @@ class StreamService : Service() {
 
     private fun startCode(): ByteArray = byteArrayOf(0, 0, 0, 1)
 
-    private fun write(bytes: ByteArray) {
-        val stream = output ?: return
-        synchronized(writeLock) {
-            try {
-                stream.write(bytes)
-                stream.flush()
-            } catch (e: Exception) {
-                Log.w(TAG, "Error escribiendo en el socket: ${e.message}")
-                connected = false
-            }
-        }
-    }
+    /** Control (Pong, respuestas, VideoConfig): pasa delante del vídeo. */
+    private fun write(bytes: ByteArray) = enqueue(bytes, PRIORITY_CONTROL)
 
     private fun nextSeq(): Int = sequence.getAndIncrement()
 
@@ -585,6 +884,13 @@ class StreamService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val CONNECT_TIMEOUT_MS = 5_000
         private const val ACK_TIMEOUT_MS = 3_000L
+        private const val INITIAL_CONTROL_WAIT_MS = 500L
+        private const val KEYFRAME_MIN_INTERVAL_MS = 250L
+        private const val IDR_WAIT_TIMEOUT_MS = 1_000L
+        private const val BITRATE_RECOVERY_MS = 1_000L
+        private const val MIN_BITRATE_BPS = 500_000
+        private const val PRIORITY_CONTROL = 0
+        private const val PRIORITY_VIDEO = 1
         private const val BITRATE_BPS = 2_000_000
         private const val FPS = 30
         private const val VIDEO_WIDTH = 1280

@@ -43,7 +43,7 @@ object ProtocolCodec {
         val payload = ByteBuffer.allocate(46 + name.size).order(ByteOrder.LITTLE_ENDIAN)
         payload.put(authMethod.toByte()).put(0).put(token).putInt(sessionId)
         payload.put(0).put(0)
-        payload.putInt(Protocol.CAP_CONTROL or Protocol.CAP_RESUME)
+        payload.putInt(Protocol.CAP_CONTROL or Protocol.CAP_RESUME or Protocol.CAP_PAUSE)
         payload.putShort(name.size.toShort()).put(name)
         return frame(Protocol.TYPE_HELLO, 0, seq, timestampUs, payload.array())
     }

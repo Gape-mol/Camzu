@@ -24,6 +24,7 @@ object CamzuColors {
     val Lavender = Color(0xFFC9B8FF)
     val Night = Color(0xFF1E2939)
     val Soft = Color(0xFF4E6B7A)
+    val TealSoft = Color(0xFFC3EDE7)
 }
 
 val Pixelify = FontFamily(Font(R.font.pixelify_sans))

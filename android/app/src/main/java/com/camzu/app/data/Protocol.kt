@@ -30,4 +30,10 @@ object Protocol {
 
     const val CAP_CONTROL: Int = 0x0002
     const val CAP_RESUME: Int = 0x0004
+    /** Acepta Control(Pause) y Control(Resume) sin cerrar la sesión (§10.2). */
+    const val CAP_PAUSE: Int = 0x0008
+
+    const val CONTROL_REQUEST_KEYFRAME: Byte = 0x01
+    const val CONTROL_PAUSE: Byte = 0x02
+    const val CONTROL_RESUME: Byte = 0x03
 }

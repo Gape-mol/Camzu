@@ -45,6 +45,13 @@ object SettingsStore {
         prefs(context).edit().putString(CAMERA, value).apply()
     }
 
+    fun flag(context: Context, key: String, default: Boolean): Boolean =
+        prefs(context).getBoolean(key, default)
+
+    fun saveFlag(context: Context, key: String, value: Boolean) {
+        prefs(context).edit().putBoolean(key, value).apply()
+    }
+
     fun language(context: Context): String = prefs(context).getString(LANGUAGE, "es") ?: "es"
 
     fun saveLanguage(context: Context, value: String) {
