@@ -196,11 +196,15 @@ component Star inherits Rectangle {
     in property <length> size: 4px;
     in property <color> tint: Palette.surface;
     in property <int> phase: 0;
-    in property <float> t: 0;
+    // La animación vive en Slint: solo se lee `animation-tick()` mientras
+    // `animate` es true, así que en reposo no hay repintado periódico.
+    in property <bool> animate: false;
     width: root.size;
     height: root.size;
     background: root.tint;
-    opacity: 0.55 + 0.45 * Math.abs(Math.sin((root.t * 12.56637 + root.phase * 0.9) * 1rad));
+    opacity: root.animate
+        ? 0.55 + 0.45 * Math.abs(Math.sin((animation-tick() / 1s * 1.9635 + root.phase * 0.9) * 1rad))
+        : 0.85;
 }
 
 component Metric inherits Rectangle {
@@ -333,7 +337,10 @@ export component App inherits Window {
     in property <int> port: 52183;
     in property <string> device-name: "Teléfono";
     in property <string> connection-mode: "WiFi";
-    in property <float> star-progress: 0;
+    // La ventana no está minimizada ni oculta: la pone el backend de Windows.
+    in property <bool> window-visible: true;
+    in property <bool> paused: false;
+    in property <bool> pause-supported: true;
     // Estado del driver de cámara virtual (lo rellena el backend cuando exista la comprobación).
     in property <bool> vcam-installed: true;
     in-out property <int> page: 0;
@@ -351,6 +358,8 @@ export component App inherits Window {
     callback minimize();
     callback maximize();
     callback close-window();
+    callback page-changed(int);
+    callback pause-toggled();
 
     // Fondo redondeado de la ventana: la tinta hace de borde exterior.
     Rectangle {
@@ -378,14 +387,14 @@ export component App inherits Window {
                 icon: @image-url("../assets/paw.png");
                 label: "Inicio";
                 active: root.page == 0;
-                clicked => { root.page = 0; }
+                clicked => { root.page = 0; root.page-changed(0); }
             }
             NavItem {
                 x: 20px; y: 161px;
                 icon: @image-url("../assets/camera.png");
                 label: "Transmisión";
                 active: root.page == 1;
-                clicked => { root.page = 1; }
+                clicked => { root.page = 1; root.page-changed(1); }
             }
             NavItem {
                 x: 20px; y: 219px;
@@ -393,7 +402,7 @@ export component App inherits Window {
                 icon-w: 27px;
                 label: "Ajustes";
                 active: root.page == 2;
-                clicked => { root.page = 2; }
+                clicked => { root.page = 2; root.page-changed(2); }
             }
 
             side-chip := Chip {
@@ -504,7 +513,8 @@ export component App inherits Window {
                 // -------------------- TRANSMISIÓN --------------------
                 if root.page == 1: Rectangle {
                     trans-title := Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 256px; y: 72px; height: 41px; text: "Transmitiendo"; font-size: 34px; font-weight: 700; }
-                    Chip { x: trans-title.x + trans-title.preferred-width + 14px; y: 77px; text: "EN VIVO"; fill: Palette.pink-light; visible: root.connected; }
+                    Chip { x: trans-title.x + trans-title.preferred-width + 14px; y: 77px; text: "EN VIVO"; fill: Palette.pink-light; visible: root.connected && !root.paused; }
+                    Chip { x: trans-title.x + trans-title.preferred-width + 14px; y: 77px; text: "PAUSADO"; fill: Palette.yellow; visible: root.connected && root.paused; }
                     dev-chip := Chip {
                         x: 964px - self.width; y: 77px;
                         text: root.device-name + " · " + root.connection-mode;
@@ -514,30 +524,30 @@ export component App inherits Window {
                     // Vista previa
                     Box { x: 256px; y: 133px; width: 444px; height: 250px; bw: 4px; sh: 6px; fill: Palette.night; }
                     if !(root.connected && root.has-frame): Rectangle {
-                                    Star { x: 499px; y: 375px; size: 4px; tint: Palette.pink; phase: 0; t: root.star-progress; }
-                                    Star { x: 640px; y: 358px; size: 4px; tint: #ffe27a; phase: 1; t: root.star-progress; }
-                                    Star { x: 356px; y: 188px; size: 4px; tint: Palette.surface; phase: 2; t: root.star-progress; }
-                                    Star { x: 431px; y: 150px; size: 6px; tint: Palette.teal; phase: 3; t: root.star-progress; }
-                                    Star { x: 663px; y: 333px; size: 4px; tint: #ffe27a; phase: 4; t: root.star-progress; }
-                                    Star { x: 532px; y: 260px; size: 6px; tint: #ff9cc5; phase: 5; t: root.star-progress; }
-                                    Star { x: 296px; y: 332px; size: 4px; tint: Palette.surface; phase: 6; t: root.star-progress; }
-                                    Star { x: 574px; y: 317px; size: 4px; tint: Palette.teal; phase: 7; t: root.star-progress; }
-                                    Star { x: 625px; y: 317px; size: 6px; tint: Palette.surface; phase: 8; t: root.star-progress; }
-                                    Star { x: 331px; y: 298px; size: 4px; tint: Palette.pink; phase: 9; t: root.star-progress; }
-                                    Star { x: 606px; y: 217px; size: 4px; tint: Palette.pink; phase: 10; t: root.star-progress; }
-                                    Star { x: 352px; y: 252px; size: 6px; tint: #ffe27a; phase: 11; t: root.star-progress; }
-                                    Star { x: 394px; y: 340px; size: 4px; tint: Palette.pink; phase: 12; t: root.star-progress; }
-                                    Star { x: 575px; y: 281px; size: 4px; tint: Palette.pink; phase: 13; t: root.star-progress; }
-                                    Star { x: 368px; y: 163px; size: 4px; tint: #ffe27a; phase: 14; t: root.star-progress; }
-                                    Star { x: 462px; y: 212px; size: 4px; tint: #fff6ee; phase: 15; t: root.star-progress; }
-                                    Star { x: 598px; y: 191px; size: 4px; tint: Palette.teal; phase: 16; t: root.star-progress; }
-                                    Star { x: 526px; y: 288px; size: 4px; tint: #fff6ee; phase: 17; t: root.star-progress; }
-                                    Star { x: 473px; y: 235px; size: 6px; tint: #fff6ee; phase: 18; t: root.star-progress; }
-                                    Star { x: 366px; y: 188px; size: 4px; tint: #ffe27a; phase: 19; t: root.star-progress; }
-                                    Star { x: 388px; y: 326px; size: 4px; tint: Palette.teal; phase: 20; t: root.star-progress; }
-                                    Star { x: 424px; y: 263px; size: 6px; tint: #ff9cc5; phase: 21; t: root.star-progress; }
-                                    Star { x: 629px; y: 209px; size: 4px; tint: Palette.pink; phase: 22; t: root.star-progress; }
-                                    Star { x: 643px; y: 304px; size: 4px; tint: Palette.teal; phase: 23; t: root.star-progress; }
+                                    Star { x: 499px; y: 375px; size: 4px; tint: Palette.pink; phase: 0; animate: root.window-visible; }
+                                    Star { x: 640px; y: 358px; size: 4px; tint: #ffe27a; phase: 1; animate: root.window-visible; }
+                                    Star { x: 356px; y: 188px; size: 4px; tint: Palette.surface; phase: 2; animate: root.window-visible; }
+                                    Star { x: 431px; y: 150px; size: 6px; tint: Palette.teal; phase: 3; animate: root.window-visible; }
+                                    Star { x: 663px; y: 333px; size: 4px; tint: #ffe27a; phase: 4; animate: root.window-visible; }
+                                    Star { x: 532px; y: 260px; size: 6px; tint: #ff9cc5; phase: 5; animate: root.window-visible; }
+                                    Star { x: 296px; y: 332px; size: 4px; tint: Palette.surface; phase: 6; animate: root.window-visible; }
+                                    Star { x: 574px; y: 317px; size: 4px; tint: Palette.teal; phase: 7; animate: root.window-visible; }
+                                    Star { x: 625px; y: 317px; size: 6px; tint: Palette.surface; phase: 8; animate: root.window-visible; }
+                                    Star { x: 331px; y: 298px; size: 4px; tint: Palette.pink; phase: 9; animate: root.window-visible; }
+                                    Star { x: 606px; y: 217px; size: 4px; tint: Palette.pink; phase: 10; animate: root.window-visible; }
+                                    Star { x: 352px; y: 252px; size: 6px; tint: #ffe27a; phase: 11; animate: root.window-visible; }
+                                    Star { x: 394px; y: 340px; size: 4px; tint: Palette.pink; phase: 12; animate: root.window-visible; }
+                                    Star { x: 575px; y: 281px; size: 4px; tint: Palette.pink; phase: 13; animate: root.window-visible; }
+                                    Star { x: 368px; y: 163px; size: 4px; tint: #ffe27a; phase: 14; animate: root.window-visible; }
+                                    Star { x: 462px; y: 212px; size: 4px; tint: #fff6ee; phase: 15; animate: root.window-visible; }
+                                    Star { x: 598px; y: 191px; size: 4px; tint: Palette.teal; phase: 16; animate: root.window-visible; }
+                                    Star { x: 526px; y: 288px; size: 4px; tint: #fff6ee; phase: 17; animate: root.window-visible; }
+                                    Star { x: 473px; y: 235px; size: 6px; tint: #fff6ee; phase: 18; animate: root.window-visible; }
+                                    Star { x: 366px; y: 188px; size: 4px; tint: #ffe27a; phase: 19; animate: root.window-visible; }
+                                    Star { x: 388px; y: 326px; size: 4px; tint: Palette.teal; phase: 20; animate: root.window-visible; }
+                                    Star { x: 424px; y: 263px; size: 6px; tint: #ff9cc5; phase: 21; animate: root.window-visible; }
+                                    Star { x: 629px; y: 209px; size: 4px; tint: Palette.pink; phase: 22; animate: root.window-visible; }
+                                    Star { x: 643px; y: 304px; size: 4px; tint: Palette.teal; phase: 23; animate: root.window-visible; }
                         Image {
                             x: 378px; y: 181px; width: 200px; height: 130px;
                             source: root.connected ? @image-url("../assets/mochi_idle.png") : @image-url("../assets/mochi_sleepy.png");
@@ -561,10 +571,16 @@ export component App inherits Window {
                         fill: Palette.yellow;
                         visible: root.connected;
                     }
-                    Chip { x: 688px - self.width; y: 145px; text: "EN VIVO"; fill: Palette.pink-light; visible: root.connected; }
+                    Chip { x: 688px - self.width; y: 145px; text: "EN VIVO"; fill: Palette.pink-light; visible: root.connected && !root.paused; }
+                    Chip { x: 688px - self.width; y: 145px; text: "PAUSADO"; fill: Palette.yellow; visible: root.connected && root.paused; }
 
                     // Controles
-                    PixelButton { x: 256px; y: 401px; width: 128px; text: "Pausar"; fill: Palette.teal; }
+                    PixelButton {
+                        x: 256px; y: 401px; width: 128px;
+                        text: root.paused ? "Reanudar" : "Pausar";
+                        fill: root.paused ? Palette.yellow : Palette.teal;
+                        clicked => { root.pause-toggled(); }
+                    }
                     Image { x: 398px; y: 412px; width: 21px; height: 33px; source: @image-url("../assets/mic.png"); image-rendering: pixelated; }
                     Toggle { x: 427px; y: 414px; on: root.mic-on; toggled(v) => { root.mic-on = v; } }
                     PixelButton { x: 513px; y: 401px; width: 187px; text: "Desconectar"; fill: Palette.pink; }

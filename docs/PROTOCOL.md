@@ -307,7 +307,7 @@ abierta tras un fallo de autenticación.
 | 0 | `0x0001` | `AUDIO_OPUS` | MUST `0` en v0; reservado |
 | 1 | `0x0002` | `CONTROL` | MUST `1` |
 | 2 | `0x0004` | `RESUME` | MUST `1` |
-| 3 | `0x0008` | `ADAPTIVE_BITRATE` | reservado v1 |
+| 3 | `0x0008` | `PAUSE` | **sí** — acepta `Pause`/`Resume` (§10.2) |
 | 4–31 | — | — | reservado, `0` |
 
 La capacidad efectiva es `caps_cliente AND caps_servidor`. Si el cliente no tiene `CONTROL`, el
@@ -546,8 +546,41 @@ Payload sin datos: 8 bytes.
 | `op` | Nombre | Dirección | Datos | v0 |
 |---:|---|---|---|---|
 | `0x01` | `RequestKeyframe` | desktop → teléfono | ninguno | **sí** |
+| `0x02` | `Pause` | desktop → teléfono | ninguno | **sí** |
+| `0x03` | `Resume` | desktop → teléfono | ninguno | **sí** |
 | `0x10`–`0x1F` | cámara (zoom, flash, lente) | desktop → teléfono | §16.2 | no |
 | `0x20`–`0x2F` | stream (bitrate, fps, resolución) | desktop → teléfono | §16.3 | no |
+
+`Pause` y `Resume` solo se envían si **ambos** anuncian `PAUSE` (`0x0008`). Un
+teléfono que no la anuncie responde `status = 1` y el desktop sigue transmitiendo
+como en v0 anterior a este cambio.
+
+**Estado inicial:** justo tras el `HelloAck` correcto, el desktop envía una única
+`Pause` o `Resume` según interés. El teléfono espera hasta **500 ms** esa
+indicación antes de encender la cámara; si no llega, arranca igual que siempre
+(compatibilidad con desktops antiguos).
+
+**Semántica de `Pause`:**
+- Idempotente: si ya está pausado responde `status = 0`.
+- Libera cámara y encoder (LED apagado) pero **no cierra el socket**: la sesión
+  sigue viva para `Ping`/`Pong`, `Bye` y el timeout de inactividad de 10 s.
+- No se envían `VideoFrame` mientras esté pausado. Las respuestas de control
+  siguen teniendo prioridad.
+
+**Semántica de `Resume`:**
+- Idempotente: si ya está transmitiendo responde `status = 0`.
+- Rearranca cámara y encoder, envía un `VideoConfig` nuevo (SPS/PPS pueden
+  cambiar) y a continuación un IDR. El receptor descarta el decoder anterior
+  solo cuando la firma de `VideoConfig` cambia.
+- Responde `status = 0` en cuanto acepta el arranque; el `VideoConfig` confirma.
+  Si no llega vídeo en **5 s**, el desktop reenvía `Resume` con backoff
+  (5 s, 10 s, 20 s; máximo 3 reintentos).
+
+**Interés en el desktop:** `should_stream = !manual_pause && (preview_visible ||
+vcam_viewers > 0)`. Hasta que exista la cámara virtual, `vcam_viewers = 0`, así
+que basta con estar en la página Transmisión con la ventana visible. Los
+cambios por navegación o minimizado se aplican en cuanto ocurren; el debounce de
+400 ms/2 s se activará cuando aparezca la detección de consumidores virtuales.
 
 ### 10.3 Semántica
 - Toda petición **espera respuesta** con el mismo `op`, `RESPONSE` y el mismo `request_id`.
@@ -557,10 +590,12 @@ Payload sin datos: 8 bytes.
   una op desconocida: es forward compatibility).
 - `RequestKeyframe` con `status = 0` significa "aceptado, el IDR va en camino"; el IDR puede
   tardar hasta un frame.
-- Límite de frecuencia en el receptor: máximo **1 petición de keyframe por 250 ms** y **5 por
-  10 s**. Si se supera, se ignora localmente (se sigue mostrando el frame congelado y el
-  contador se reporta en métricas). Esto evita que un decodificador roto genere una tormenta de
-  IDRs que empeore la congestión.
+- `Pause`/`Resume` se responden en **≤ 2 s** con `status = 0` (o `1` si no se soportan). El
+  receptor no cierra la conexión si se supera el timeout: reenvía la petición con backoff.
+- Límite de frecuencia en el receptor: máximo **1 cambio de estado por segundo** y **1 petición
+  de keyframe por 250 ms** (5 por 10 s). Si se supera, se ignora localmente (se sigue mostrando
+  el frame congelado y el contador se reporta en métricas). Esto evita que un decodificador roto
+  genere una tormenta de IDRs que empeore la congestión.
 
 ---
 
@@ -825,6 +860,9 @@ Mismo framing, mensajes nuevos:
 |---:|---|---|
 | `0x20` | `SetVideoConfig` | `width u16`, `height u16`, `fps_num u16`, `fps_den u16`, `bitrate_bps u32` |
 
+`Pause` y `Resume` son las operaciones de control de stream de v0 y viven en §10.2; esta tabla
+queda reservada para ajustes paramétricos (bitrate, fps, resolución) de v1.
+
 El teléfono puede rechazar con `status = 2` si su encoder no soporta esa combinación; el desktop
 debe entonces quedarse con lo que ya había.
 
@@ -870,6 +908,11 @@ PING_INTERVAL_MS   = 3000
 TOKEN_TTL_S        = 300
 RESUME_WINDOW_S    = 60
 KEYFRAME_MAX_INTERVAL_MS = 1000
+INITIAL_CONTROL_WAIT_MS  = 500     (teléfono esperando Pause/Resume tras HelloAck)
+STREAM_STATE_MAX_PER_S   = 1
+RESUME_VIDEO_TIMEOUT_MS  = 5000
+RESUME_MAX_RETRIES       = 3
+PREVIEW_MAX_W/H          = 480/270 (solo desktop, no viaja en el protocolo)
 ```
 
 ## Apéndice B — Checklist de conformidad
@@ -889,6 +932,8 @@ Receptor (desktop):
 - [ ] Soporta start codes de 3 y 4 bytes; aplica `PARAM_SETS` antes del slice.
 - [ ] Huecos de `seq` ⇒ descartar non-IDR hasta el IDR y pedir keyframe (con límite).
 - [ ] `RequestKeyframe` accesible desde la UI y automático cuando el decoder se atasca.
+- [ ] Anuncia `PAUSE`, envía el estado inicial tras `HelloAck` y reenvía `Resume` con backoff.
+- [ ] Deja de enviar `VideoFrame` en pausa sin cerrar el socket ni los `Ping`.
 - [ ] `Ping` cada 3 s y cálculo de RTT y offset con suavizado.
 - [ ] `Bye` en todos los cierres ordenados; no responde `Bye` a un `Bye`.
 
@@ -900,3 +945,4 @@ Receptor (desktop):
 |---|---|---|
 | 2026-11-20 | v0 (borrador) | Framing de 16 bytes, tipos 0–4, sin handshake definido |
 | 2026-11-20 | **v0 (final)** | Magic `"PC"` → **`"CZ"`**; cabecera de **24 bytes** con `version`, `header_len` y `seq`; tipos renumerados (0 = inválido, `Hello` = 1 … `Bye` = 8); `HelloAck` con sesión y token de reanudación; `Control` con envelope y `RequestKeyframe`; `Ping`/`Pong` con medida de desfase; límites de tamaño, timeouts y tabla de errores; política de descarte y keyframes; QR y reconexión; audio y control de cámara reservados para v1 |
+| 2026-11-23 | **v0.1** | Bit 3 de capacidades pasa de `ADAPTIVE_BITRATE` (reservado) a **`PAUSE`**. Nuevas ops `Control`: **`Pause` (`0x02`)** y **`Resume` (`0x03`)**, idempotentes y sujetas a negociación. Estado inicial tras `HelloAck`, espera de 500 ms en el teléfono, reintento de `Resume` con backoff y `should_stream = !manual_pause && (preview_visible || vcam_viewers)`. Sin cambios en framing, tipos de mensaje ni política de descarte |

@@ -688,6 +688,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "camzu-vcam-ipc"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "windows",
+]
+
+[[package]]
 name = "camzu-vcam-linux"
 version = "0.1.0"
 dependencies = [
@@ -696,11 +704,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "camzu-vcam-source"
+version = "0.1.0"
+dependencies = [
+ "camzu-vcam-ipc",
+ "tracing",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
+name = "camzu-vcam-verify"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "camzu-vcam-ipc",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "camzu-vcam-windows"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "camzu-core",
+ "camzu-vcam-ipc",
+ "tracing",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

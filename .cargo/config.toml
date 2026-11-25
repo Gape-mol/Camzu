@@ -1,0 +1,9 @@
+# La DLL del media source (`camzu_vcam_source.dll`) se carga dentro de
+# FrameServer (svchost, cuenta LocalService/System). Con el CRT dinámico esa
+# cuenta necesitaría el runtime de Visual C++ instalado y visible; con
+# `+crt-static` la DLL no depende de `vcruntime140.dll` ni de `msvcp140.dll`.
+#
+# Se aplica a todo el workspace (exe y cdylib) para que la DLL que se copia a
+# `%ProgramData%\Camzu` sea exactamente la que compilamos aquí.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

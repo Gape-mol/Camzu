@@ -1,10 +1,15 @@
 //! Servidor TCP del lado desktop (rol servidor del protocolo v0).
+//!
+//! El reactor de tokio solo lee, parsea y reenvía access units. FFmpeg vive en
+//! un hilo dedicado (`camzu-decode`) con una cola de un frame para que los
+//! `Ping`/`Pong` nunca esperen a la decodificación.
 
 use std::{
+    collections::VecDeque,
     net::SocketAddr,
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex as StdMutex, MutexGuard,
+        atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -14,31 +19,63 @@ use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncWriteExt, split},
     net::{TcpListener, TcpStream},
-    sync::{Mutex, mpsc},
+    sync::{Mutex, mpsc, watch},
     time,
 };
 use tracing::{debug, info, warn};
 
 use crate::{
-    Frame,
-    decode::{DecodeError, H264Decoder},
+    Frame, VirtualCamera,
+    decode::{DecodeError, FrameTargets, H264Decoder, PREVIEW_MAX},
     protocol::{
-        Bye, CAP_CONTROL, CAP_RESUME, Control, HelloAck, Message, Payload, Ping, Pong,
-        ProtocolError, TOKEN_LEN, ack, bye, generate_token, read_message, write_message,
+        Bye, CAP_CONTROL, CAP_PAUSE, CAP_RESUME, Control, FLAG_KEYFRAME, FLAG_PARAM_SETS,
+        FLAG_RESPONSE, HelloAck, Message, Payload, Ping, Pong, ProtocolError, TOKEN_LEN, ack, bye,
+        control_op, generate_token, read_message, write_message,
     },
 };
+
+/// Cámara virtual compartida entre conexiones: el hilo `camzu-decode` es el
+/// único que la bloquea, así que el mutex no se disputa.
+pub type SharedVirtualCamera = Arc<StdMutex<Box<dyn VirtualCamera + Send>>>;
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(3);
 const RESUME_WINDOW: Duration = Duration::from_secs(60);
 const KEYFRAME_COOLDOWN: Duration = Duration::from_millis(250);
+/// Si tras pedir `Resume` no llega vídeo en este plazo, se reintenta.
+const RESUME_VIDEO_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_RESUME_RETRIES: u32 = 3;
+const LATENCY_INTERVAL: Duration = Duration::from_millis(500);
+const NO_OFFSET: i64 = i64::MIN;
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub bind_addr: SocketAddr,
     pub token: [u8; TOKEN_LEN],
     pub device_name: String,
+}
+
+/// Interés agregado del desktop: si hay que transmitir, si se necesita la
+/// copia RGBA para la vista previa y cuántas apps tienen abierta la cámara
+/// virtual.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamRequest {
+    pub streaming: bool,
+    pub preview: bool,
+    /// Consumidores con un stream abierto sobre la cámara virtual. Si es 0 no
+    /// se decodifica YUV a resolución completa.
+    pub vcam_viewers: u32,
+}
+
+impl Default for StreamRequest {
+    fn default() -> Self {
+        Self {
+            streaming: true,
+            preview: true,
+            vcam_viewers: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +101,12 @@ pub enum ServerEvent {
     /// Latencia estimada extremo a extremo, calculada con el desfase de relojes
     /// de `Ping`/`Pong` y el PTS del frame.
     LatencyMs(u32),
+    /// Estado de pausa confirmado por el teléfono. `supported = false` cuando
+    /// el teléfono no anuncia `CAP_PAUSE`.
+    StreamState {
+        streaming: bool,
+        supported: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -73,10 +116,11 @@ struct Session {
     disconnected_at: Instant,
 }
 
-/// Permite a la UI rotar el token de emparejamiento sin reiniciar el servidor.
-#[derive(Debug, Clone)]
+/// Permite a la UI rotar el token y publicar el interés de transmisión.
+#[derive(Clone)]
 pub struct ServerHandle {
     token: Arc<Mutex<[u8; TOKEN_LEN]>>,
+    stream: watch::Sender<StreamRequest>,
 }
 
 impl ServerHandle {
@@ -90,22 +134,80 @@ impl ServerHandle {
     pub async fn current_token(&self) -> [u8; TOKEN_LEN] {
         *self.token.lock().await
     }
+
+    /// Pide al teléfono que transmita o que libere cámara/encoder.
+    pub fn set_streaming(&self, streaming: bool) {
+        self.stream.send_if_modified(|request| {
+            if request.streaming == streaming {
+                false
+            } else {
+                request.streaming = streaming;
+                true
+            }
+        });
+    }
+
+    /// Activa o desactiva la conversión RGBA para la vista previa.
+    pub fn set_preview(&self, preview: bool) {
+        self.stream.send_if_modified(|request| {
+            if request.preview == preview {
+                false
+            } else {
+                request.preview = preview;
+                true
+            }
+        });
+    }
+
+    /// Publica cuántas apps están consumiendo la cámara virtual. Lo calcula el
+    /// backend (`SOURCE_START`/`SOURCE_STOP`); con 0 no se produce YUV completo.
+    pub fn set_vcam_viewers(&self, viewers: u32) {
+        self.stream.send_if_modified(|request| {
+            if request.vcam_viewers == viewers {
+                false
+            } else {
+                request.vcam_viewers = viewers;
+                true
+            }
+        });
+    }
+
+    pub fn stream_request(&self) -> StreamRequest {
+        *self.stream.borrow()
+    }
 }
 
 pub struct Server {
     config: ServerConfig,
     token: Arc<Mutex<[u8; TOKEN_LEN]>>,
+    stream: watch::Sender<StreamRequest>,
+    vcam: Option<SharedVirtualCamera>,
 }
 
 impl Server {
     pub fn new(config: ServerConfig) -> Self {
         let token = Arc::new(Mutex::new(config.token));
-        Self { config, token }
+        let (stream, _) = watch::channel(StreamRequest::default());
+        Self {
+            config,
+            token,
+            stream,
+            vcam: None,
+        }
+    }
+
+    /// Instala la cámara virtual. Debe registrarse al arrancar la app: el
+    /// dispositivo tiene que existir antes de que llegue el primer `VideoConfig`
+    /// para que una app pueda abrirlo y aparezca el primer viewer.
+    pub fn with_vcam(mut self, vcam: Box<dyn VirtualCamera + Send>) -> Self {
+        self.vcam = Some(Arc::new(StdMutex::new(vcam)));
+        self
     }
 
     pub fn handle(&self) -> ServerHandle {
         ServerHandle {
             token: Arc::clone(&self.token),
+            stream: self.stream.clone(),
         }
     }
 
@@ -124,7 +226,7 @@ impl Server {
 
         let busy = Arc::new(AtomicBool::new(false));
         let session = Arc::new(Mutex::new(None::<Session>));
-        let next_session_id = Arc::new(std::sync::atomic::AtomicU32::new(1));
+        let next_session_id = Arc::new(AtomicU32::new(1));
 
         loop {
             let (socket, peer) = listener.accept().await?;
@@ -136,6 +238,8 @@ impl Server {
             let busy = Arc::clone(&busy);
             let session = Arc::clone(&session);
             let next_session_id = Arc::clone(&next_session_id);
+            let stream = self.stream.subscribe();
+            let vcam = self.vcam.clone();
             tokio::spawn(async move {
                 if let Err(err) = handle_connection(
                     socket,
@@ -147,6 +251,8 @@ impl Server {
                     next_session_id,
                     frames,
                     events.clone(),
+                    stream,
+                    vcam,
                 )
                 .await
                 {
@@ -185,9 +291,11 @@ async fn handle_connection(
     device_name: String,
     busy: Arc<AtomicBool>,
     session: Arc<Mutex<Option<Session>>>,
-    next_session_id: Arc<std::sync::atomic::AtomicU32>,
+    next_session_id: Arc<AtomicU32>,
     frames: mpsc::Sender<Frame>,
     events: mpsc::Sender<ServerEvent>,
+    mut stream: watch::Receiver<StreamRequest>,
+    vcam: Option<SharedVirtualCamera>,
 ) -> Result<()> {
     socket.set_nodelay(true)?;
     let (mut reader, mut writer) = split(socket);
@@ -220,11 +328,13 @@ async fn handle_connection(
             anyhow::bail!("se esperaba Hello");
         }
     };
+    let peer_caps = hello.capabilities;
+    let supports_pause = peer_caps & CAP_PAUSE != 0;
 
     let mut ack = HelloAck {
         status: ack::OK,
         version: 0,
-        capabilities: CAP_CONTROL | CAP_RESUME,
+        capabilities: CAP_CONTROL | CAP_RESUME | CAP_PAUSE,
         session_id: 0,
         resume_token: [0; TOKEN_LEN],
         msg: String::new(),
@@ -296,9 +406,53 @@ async fn handle_connection(
         .await;
     let _ = events.send(ServerEvent::ClientConnected(peer)).await;
 
-    // 2. Bucle de streaming.
-    let mut decoder: Option<H264Decoder> = None;
+    // 2. Hilo de decodificación propio para esta conexión.
+    let clock_offset_us = Arc::new(AtomicI64::new(NO_OFFSET));
+    let (signal_tx, mut signal_rx) = mpsc::channel::<DecodeSignal>(4);
+    let queue = spawn_decode_thread(
+        frames.clone(),
+        events.clone(),
+        signal_tx,
+        Arc::clone(&clock_offset_us),
+        vcam,
+    )?;
+
+    // 3. Estado inicial de transmisión tras el HelloAck.
+    let mut sent_streaming: Option<bool> = None;
+    let mut pending_stream: Option<(u32, bool)> = None;
+    let mut resume_deadline: Option<(Instant, u32)> = None;
+    let mut video_since_resume = false;
+    if supports_pause {
+        let request = *stream.borrow_and_update();
+        let request_id =
+            send_stream_control(&mut writer, request.streaming, &mut outgoing_seq).await?;
+        sent_streaming = Some(request.streaming);
+        pending_stream = Some((request_id, request.streaming));
+        if request.streaming {
+            resume_deadline = Some((Instant::now() + RESUME_VIDEO_TIMEOUT, 0));
+            video_since_resume = false;
+        }
+        let _ = events
+            .send(ServerEvent::StreamState {
+                streaming: request.streaming,
+                supported: true,
+            })
+            .await;
+    } else {
+        let _ = events
+            .send(ServerEvent::StreamState {
+                streaming: true,
+                supported: false,
+            })
+            .await;
+    }
+
+    // 4. Bucle de streaming.
     let mut config_signature: Option<(u16, u16, Vec<u8>, Vec<u8>)> = None;
+    let mut has_config = false;
+    // Último frame recibido: un Pong sin vídeo reciente tiene un PTS viejo y
+    // no sirve para estimar el desfase de relojes (§11.2).
+    let mut last_video_at: Option<Instant> = None;
     // seq es por dirección y cuenta TODOS los mensajes (Pong/Control incluidos).
     let mut last_client_seq: Option<u32> = None;
     let mut waiting_idr = false;
@@ -306,10 +460,9 @@ async fn handle_connection(
     let mut ping_id = 0u32;
     let mut bitrate_start = Instant::now();
     let mut bitrate_bytes = 0usize;
-    let mut clock_offset_us: Option<i64> = None;
-    let mut min_rtt_us = u64::MAX;
-    let mut last_latency_report = Instant::now() - Duration::from_millis(500);
     let mut last_activity = Instant::now();
+    let mut stream_changed_alive = supports_pause;
+    let mut signals_alive = true;
     let mut ping_interval = time::interval(PING_INTERVAL);
     ping_interval.tick().await; // el primer tick es inmediato
 
@@ -366,94 +519,59 @@ async fn handle_connection(
                     Payload::VideoConfig(cfg) => {
                         let signature = (cfg.width, cfg.height, cfg.sps.clone(), cfg.pps.clone());
                         if config_signature.as_ref() != Some(&signature) {
-                            match H264Decoder::new() {
-                                Ok(mut d) => {
-                                    d.configure(&cfg);
-                                    decoder = Some(d);
-                                    config_signature = Some(signature);
-                                    waiting_idr = true;
-                                    let fps = (u32::from(cfg.fps_num) / u32::from(cfg.fps_den).max(1)).max(1);
-                                    let _ = events
-                                        .send(ServerEvent::VideoConfig {
-                                            width: u32::from(cfg.width),
-                                            height: u32::from(cfg.height),
-                                            fps,
-                                        })
-                                        .await;
-                                    info!("video configurado: {}x{} @{} fps", cfg.width, cfg.height, fps);
-                                }
-                                Err(err) => {
-                                    let _ = events.send(ServerEvent::DecodeError(err.to_string())).await;
-                                    break Err(anyhow::anyhow!("no se pudo crear el decoder: {err}"));
-                                }
-                            }
-                        } else if let Some(d) = decoder.as_mut() {
-                            d.configure(&cfg);
+                            config_signature = Some(signature);
+                            waiting_idr = true;
+                            // Un Resume cambia SPS/PPS: el desfase calculado con
+                            // frames anteriores ya no es válido.
+                            clock_offset_us.store(NO_OFFSET, Ordering::Relaxed);
+                            last_video_at = None;
+                            queue.configure(cfg.clone());
                         }
+                        has_config = true;
+                        let fps = (u32::from(cfg.fps_num) / u32::from(cfg.fps_den).max(1)).max(1);
+                        let _ = events
+                            .send(ServerEvent::VideoConfig {
+                                width: u32::from(cfg.width),
+                                height: u32::from(cfg.height),
+                                fps,
+                            })
+                            .await;
+                        info!("video configurado: {}x{} @{} fps", cfg.width, cfg.height, fps);
                     }
                     Payload::VideoFrame(data) => {
-                        let is_keyframe = (msg.flags & 0x01) != 0;
-                        let has_param_sets = (msg.flags & 0x02) != 0;
+                        let is_keyframe = (msg.flags & FLAG_KEYFRAME) != 0;
+                        let has_param_sets = (msg.flags & FLAG_PARAM_SETS) != 0;
+                        last_video_at = Some(Instant::now());
 
-                        if decoder.is_none() {
+                        if !has_config {
                             send_bye(&mut writer, bye::PROTOCOL_ERROR, "frame sin VideoConfig", outgoing_seq).await;
                             break Ok(());
                         }
                         if waiting_idr && !is_keyframe {
-                            if last_keyframe_request.elapsed() >= KEYFRAME_COOLDOWN {
-                                last_keyframe_request = Instant::now();
-                                request_keyframe(&mut writer, outgoing_seq).await?;
-                                outgoing_seq = outgoing_seq.wrapping_add(1);
-                            }
+                            maybe_request_keyframe(&mut writer, &mut outgoing_seq, &mut last_keyframe_request).await?;
                             continue;
                         }
 
-                        let decoded = match decoder.as_mut() {
-                            Some(d) => d.decode(&data, is_keyframe, has_param_sets, msg.timestamp_us),
-                            None => {
-                                send_bye(&mut writer, bye::PROTOCOL_ERROR, "frame sin VideoConfig", outgoing_seq).await;
-                                break Ok(());
-                            }
-                        };
-                        match decoded {
-                            Ok(Some(frame)) => {
-                                if is_keyframe {
-                                    waiting_idr = false;
-                                }
-                                if let Some(offset) = clock_offset_us {
-                                    let now = monotonic_us() as i64;
-                                    let capture = msg.timestamp_us as i64 - offset;
-                                    let latency_us = (now - capture).clamp(0, 60_000_000);
-                                    debug!(
-                                        "latencia: now={now} frame_ts={} offset={offset} capture={capture} us={latency_us}",
-                                        msg.timestamp_us
-                                    );
-                                    if last_latency_report.elapsed() >= Duration::from_millis(500) {
-                                        last_latency_report = Instant::now();
-                                        let _ = events
-                                            .send(ServerEvent::LatencyMs((latency_us / 1000) as u32))
-                                            .await;
-                                    }
-                                }
-                                // La UI es la única que puede ir lenta: si el canal
-                                // está lleno, descartamos el frame decodificado.
-                                if let Err(mpsc::error::TrySendError::Full(dropped)) =
-                                    frames.try_send(frame)
-                                {
-                                    debug!("frame descartado: la UI no consume tan rápido");
-                                    drop(dropped);
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(DecodeError::MissingParameters) => {
-                                waiting_idr = true;
-                            }
-                            Err(err) => {
-                                warn!("error decodificando frame {}: {err}", msg.seq);
-                                let _ = events
-                                    .send(ServerEvent::DecodeError(err.to_string()))
-                                    .await;
-                            }
+                        let request = *stream.borrow();
+                        let job = DecodeJob::Frame(DecodeFrame {
+                            data,
+                            keyframe: is_keyframe,
+                            param_sets: has_param_sets,
+                            timestamp_us: msg.timestamp_us,
+                            preview: request.preview,
+                            yuv: request.vcam_viewers > 0,
+                        });
+                        if !queue.push_frame(job) {
+                            // El decodificador va por detrás: se descarta el frame
+                            // nuevo y se espera a un IDR (§14.4).
+                            waiting_idr = true;
+                            maybe_request_keyframe(&mut writer, &mut outgoing_seq, &mut last_keyframe_request).await?;
+                            continue;
+                        }
+                        if is_keyframe {
+                            waiting_idr = false;
+                            video_since_resume = true;
+                            resume_deadline = None;
                         }
                     }
                     Payload::Ping(p) => {
@@ -473,36 +591,49 @@ async fn handle_connection(
                         let t1 = p.recv_time_us;
                         let t2 = monotonic_us();
                         let rtt = t2.saturating_sub(t0);
-                        if rtt > 0 && rtt < min_rtt_us {
-                            min_rtt_us = rtt;
-                        }
-                        if rtt <= min_rtt_us.saturating_mul(3) {
+                        let current = clock_offset_us.load(Ordering::Relaxed);
+                        let min_rtt = match current {
+                            NO_OFFSET => u64::MAX,
+                            _ => rtt.max(1),
+                        };
+                        let fresh_pts = last_video_at
+                            .is_some_and(|at| at.elapsed() < Duration::from_secs(1));
+                        if fresh_pts && rtt > 0 && rtt <= min_rtt.saturating_mul(3) {
                             let sample = t1 as i64 - ((t0 as i128 + t2 as i128) / 2) as i64;
-                            let smoothed = match clock_offset_us {
-                                None => sample,
-                                Some(previous) => previous + (sample - previous) / 10,
+                            let smoothed = match current {
+                                NO_OFFSET => sample,
+                                previous => previous + (sample - previous) / 10,
                             };
-                            clock_offset_us = Some(smoothed);
+                            clock_offset_us.store(smoothed, Ordering::Relaxed);
+                            debug!("pong t0={t0} t1={t1} t2={t2} rtt={rtt} offset={smoothed}");
                         }
                     }
                     Payload::Control(c) => {
-                        // Un CONTROL con flag RESPONSE es la respuesta a nuestro
-                        // RequestKeyframe: no se vuelve a responder (evita bucle).
-                        if (msg.flags & 0x04) != 0 {
+                        if (msg.flags & FLAG_RESPONSE) != 0 {
+                            if let Some((id, wanted)) = pending_stream
+                                && id == c.request_id
+                            {
+                                pending_stream = None;
+                                let supported = c.status == 0;
+                                let _ = events
+                                    .send(ServerEvent::StreamState {
+                                        streaming: wanted,
+                                        supported,
+                                    })
+                                    .await;
+                            }
                             continue;
                         }
                         // Operaciones desconocidas: responder status=1 sin cerrar (§10.3).
-                        let status = if c.op == 0x01 { 0 } else { 1 };
-                        let response = Message::new(Payload::Control(Control {
-                            op: c.op,
+                        let status = if c.op == control_op::REQUEST_KEYFRAME { 0 } else { 1 };
+                        send_control_response(
+                            &mut writer,
+                            c.op,
                             status,
-                            request_id: c.request_id,
-                            data: Vec::new(),
-                        }))
-                        .with_flags(0x04)
-                        .with_seq(outgoing_seq);
-                        outgoing_seq = outgoing_seq.wrapping_add(1);
-                        write_message(&mut writer, &response).await?;
+                            c.request_id,
+                            &mut outgoing_seq,
+                        )
+                        .await?;
                     }
                     Payload::Bye(b) => {
                         info!("el teléfono se despidió: {} ({})", b.msg, b.reason);
@@ -523,11 +654,69 @@ async fn handle_connection(
                 .with_seq(outgoing_seq);
                 outgoing_seq = outgoing_seq.wrapping_add(1);
                 write_message(&mut writer, &ping).await?;
+
+                if let Some((deadline, retries)) = resume_deadline
+                    && Instant::now() >= deadline
+                {
+                    if retries < MAX_RESUME_RETRIES {
+                        let request_id = send_stream_control(&mut writer, true, &mut outgoing_seq).await?;
+                        pending_stream = Some((request_id, true));
+                        let backoff = RESUME_VIDEO_TIMEOUT * (1 << retries);
+                        resume_deadline = Some((Instant::now() + backoff, retries + 1));
+                        warn!("Resume sin vídeo; reintentando ({}/{MAX_RESUME_RETRIES})", retries + 1);
+                    } else {
+                        resume_deadline = None;
+                        warn!("el teléfono no reanudó el vídeo tras varios intentos");
+                    }
+                }
+            }
+            changed = stream.changed(), if stream_changed_alive => {
+                if changed.is_err() {
+                    stream_changed_alive = false;
+                    continue;
+                }
+                let request = *stream.borrow_and_update();
+                if sent_streaming == Some(request.streaming) {
+                    continue;
+                }
+                let request_id = send_stream_control(&mut writer, request.streaming, &mut outgoing_seq).await?;
+                sent_streaming = Some(request.streaming);
+                pending_stream = Some((request_id, request.streaming));
+                if request.streaming {
+                    // El teléfono envía un VideoConfig nuevo; mientras tanto el
+                    // desfase anterior (de la pausa) no es válido.
+                    clock_offset_us.store(NO_OFFSET, Ordering::Relaxed);
+                    last_video_at = None;
+                    // El teléfono enviará un VideoConfig nuevo antes del IDR.
+                    config_signature = None;
+                    waiting_idr = true;
+                    video_since_resume = false;
+                    resume_deadline = Some((Instant::now() + RESUME_VIDEO_TIMEOUT, 0));
+                } else {
+                    resume_deadline = None;
+                }
+                let _ = events
+                    .send(ServerEvent::StreamState {
+                        streaming: request.streaming,
+                        supported: true,
+                    })
+                    .await;
+            }
+            signal = signal_rx.recv(), if signals_alive => {
+                match signal {
+                    Some(DecodeSignal::NeedKeyframe) => {
+                        waiting_idr = true;
+                        maybe_request_keyframe(&mut writer, &mut outgoing_seq, &mut last_keyframe_request).await?;
+                    }
+                    None => signals_alive = false,
+                }
             }
         }
+        let _ = video_since_resume;
     };
 
-    // 3. Cierre y liberación de sesión.
+    // 5. Cierre y liberación de sesión.
+    queue.stop();
     busy.store(false, Ordering::Release);
     *session.lock().await = Some(Session {
         id: session_id,
@@ -537,27 +726,369 @@ async fn handle_connection(
     result
 }
 
-async fn request_keyframe<W>(writer: &mut W, seq: u32) -> Result<()>
+async fn send_control_response<W>(
+    writer: &mut W,
+    op: u8,
+    status: u8,
+    request_id: u32,
+    seq: &mut u32,
+) -> Result<()>
 where
     W: tokio::io::AsyncWrite + Unpin,
 {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static NEXT_REQUEST: AtomicU32 = AtomicU32::new(1);
-    let request_id = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+    let response = Message::new(Payload::Control(Control {
+        op,
+        status,
+        request_id,
+        data: Vec::new(),
+    }))
+    .with_flags(FLAG_RESPONSE)
+    .with_seq(*seq);
+    *seq = seq.wrapping_add(1);
+    write_message(writer, &response).await?;
+    Ok(())
+}
+
+/// Envía `Pause` o `Resume` y devuelve el `request_id` usado.
+async fn send_stream_control<W>(writer: &mut W, streaming: bool, seq: &mut u32) -> Result<u32>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let request_id = next_request_id();
+    let op = if streaming {
+        control_op::RESUME
+    } else {
+        control_op::PAUSE
+    };
     let control = Message::new(Payload::Control(Control {
-        op: 0x01, // RequestKeyframe
+        op,
         status: 0,
         request_id,
         data: Vec::new(),
     }))
-    .with_seq(seq);
+    .with_seq(*seq);
+    *seq = seq.wrapping_add(1);
+    write_message(writer, &control).await?;
+    debug!("stream: {}", if streaming { "resume" } else { "pause" });
+    Ok(request_id)
+}
+
+async fn request_keyframe<W>(writer: &mut W, seq: &mut u32) -> Result<u32>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let request_id = next_request_id();
+    let control = Message::new(Payload::Control(Control {
+        op: control_op::REQUEST_KEYFRAME,
+        status: 0,
+        request_id,
+        data: Vec::new(),
+    }))
+    .with_seq(*seq);
+    *seq = seq.wrapping_add(1);
     write_message(writer, &control).await?;
     debug!("keyframe solicitado (request_id={request_id})");
+    Ok(request_id)
+}
+
+async fn maybe_request_keyframe<W>(
+    writer: &mut W,
+    seq: &mut u32,
+    last_request: &mut Instant,
+) -> Result<()>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    if last_request.elapsed() >= KEYFRAME_COOLDOWN {
+        *last_request = Instant::now();
+        request_keyframe(writer, seq).await?;
+    }
     Ok(())
+}
+
+fn next_request_id() -> u32 {
+    static NEXT_REQUEST: AtomicU32 = AtomicU32::new(1);
+    NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)
 }
 
 fn monotonic_us() -> u64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     let start = START.get_or_init(Instant::now);
     start.elapsed().as_micros() as u64
+}
+
+enum DecodeSignal {
+    NeedKeyframe,
+}
+
+struct DecodeFrame {
+    data: Vec<u8>,
+    keyframe: bool,
+    param_sets: bool,
+    timestamp_us: u64,
+    preview: bool,
+    /// Hay al menos un viewer de la cámara virtual.
+    yuv: bool,
+}
+
+enum DecodeJob {
+    Configure(crate::protocol::VideoConfig),
+    Frame(DecodeFrame),
+}
+
+struct DecodeQueueInner {
+    jobs: VecDeque<DecodeJob>,
+    frame_queued: bool,
+    closed: bool,
+}
+
+/// Cola de trabajos hacia el hilo de decodificación.
+///
+/// `Configure`/cierre son controles; para vídeo hay una ventana de **un** frame
+/// pendiente (latest-wins). Un keyframe sustituye al frame pendiente; un
+/// no-IDR que llega con la cola ocupada se descarta y el reactor pedirá IDR.
+struct DecodeQueue {
+    inner: StdMutex<DecodeQueueInner>,
+    cv: Condvar,
+}
+
+impl DecodeQueue {
+    fn new() -> Self {
+        Self {
+            inner: StdMutex::new(DecodeQueueInner {
+                jobs: VecDeque::new(),
+                frame_queued: false,
+                closed: false,
+            }),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, DecodeQueueInner> {
+        match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn configure(&self, config: crate::protocol::VideoConfig) {
+        let mut guard = self.lock();
+        guard.jobs.push_back(DecodeJob::Configure(config));
+        drop(guard);
+        self.cv.notify_one();
+    }
+
+    /// Encola un frame. Devuelve `false` si el frame nuevo se descarta.
+    fn push_frame(&self, job: DecodeJob) -> bool {
+        let mut guard = self.lock();
+        let DecodeJob::Frame(ref frame) = job else {
+            return false;
+        };
+        if guard.frame_queued {
+            if !frame.keyframe {
+                return false;
+            }
+            guard
+                .jobs
+                .retain(|queued| !matches!(queued, DecodeJob::Frame(_)));
+        } else {
+            guard.frame_queued = true;
+        }
+        guard.jobs.push_back(job);
+        drop(guard);
+        self.cv.notify_one();
+        true
+    }
+
+    fn stop(&self) {
+        let mut guard = self.lock();
+        guard.jobs.clear();
+        guard.frame_queued = false;
+        guard.closed = true;
+        drop(guard);
+        self.cv.notify_all();
+    }
+
+    fn pop(&self) -> Option<DecodeJob> {
+        let mut guard = self.lock();
+        loop {
+            if let Some(job) = guard.jobs.pop_front() {
+                if matches!(job, DecodeJob::Frame(_)) {
+                    guard.frame_queued = false;
+                }
+                return Some(job);
+            }
+            if guard.closed {
+                return None;
+            }
+            guard = match self.cv.wait(guard) {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+        }
+    }
+}
+
+fn spawn_decode_thread(
+    frames: mpsc::Sender<Frame>,
+    events: mpsc::Sender<ServerEvent>,
+    signals: mpsc::Sender<DecodeSignal>,
+    clock_offset_us: Arc<AtomicI64>,
+    vcam: Option<SharedVirtualCamera>,
+) -> Result<Arc<DecodeQueue>> {
+    let queue = Arc::new(DecodeQueue::new());
+    let thread_queue = Arc::clone(&queue);
+    std::thread::Builder::new()
+        .name("camzu-decode".into())
+        .spawn(move || decode_loop(thread_queue, frames, events, signals, clock_offset_us, vcam))
+        .context("no se pudo crear el hilo camzu-decode")?;
+    Ok(queue)
+}
+
+fn lock_camera(camera: &SharedVirtualCamera) -> MutexGuard<'_, Box<dyn VirtualCamera + Send>> {
+    match camera.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn decode_loop(
+    queue: Arc<DecodeQueue>,
+    frames: mpsc::Sender<Frame>,
+    events: mpsc::Sender<ServerEvent>,
+    signals: mpsc::Sender<DecodeSignal>,
+    clock_offset_us: Arc<AtomicI64>,
+    vcam: Option<SharedVirtualCamera>,
+) {
+    let mut decoder: Option<H264Decoder> = None;
+    let mut size: Option<(u32, u32)> = None;
+    let mut camera_ready = false;
+    let mut last_latency = Instant::now() - LATENCY_INTERVAL;
+
+    while let Some(job) = queue.pop() {
+        match job {
+            DecodeJob::Configure(config) => {
+                size = Some((u32::from(config.width), u32::from(config.height)));
+                if let Some(camera) = vcam.as_ref() {
+                    let fps = if config.fps_den == 0 {
+                        30
+                    } else {
+                        (u32::from(config.fps_num) / u32::from(config.fps_den)).max(1)
+                    };
+                    let mut camera = lock_camera(camera);
+                    match camera.start(u32::from(config.width), u32::from(config.height), fps) {
+                        Ok(()) => camera_ready = true,
+                        Err(err) => {
+                            // Degradación elegante: la preview sigue funcionando.
+                            camera_ready = false;
+                            warn!("no se pudo iniciar la cámara virtual: {err}");
+                        }
+                    }
+                }
+                match H264Decoder::new() {
+                    Ok(mut new_decoder) => {
+                        new_decoder.configure(&config);
+                        decoder = Some(new_decoder);
+                    }
+                    Err(err) => {
+                        decoder = None;
+                        let _ = events.try_send(ServerEvent::DecodeError(err.to_string()));
+                    }
+                }
+            }
+            DecodeJob::Frame(frame) => {
+                let Some(decoder) = decoder.as_mut() else {
+                    let _ = signals.try_send(DecodeSignal::NeedKeyframe);
+                    continue;
+                };
+
+                // Con consumidores se escribe directo en la cámara virtual; sin
+                // ellos no se produce YUV a resolución completa.
+                let mut camera = vcam.as_ref().map(lock_camera);
+                let mut direct = if frame.yuv && camera_ready {
+                    match (&mut camera, size) {
+                        (Some(camera), Some((width, height))) => {
+                            camera.begin_frame(width, height, frame.timestamp_us)
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let used_direct = direct.is_some();
+                let targets = FrameTargets {
+                    yuv: frame.yuv && camera_ready && !used_direct,
+                    preview_max: frame.preview.then_some(PREVIEW_MAX),
+                };
+                let decoded = decoder.decode(
+                    &frame.data,
+                    frame.keyframe,
+                    frame.param_sets,
+                    frame.timestamp_us,
+                    targets,
+                    direct.as_mut(),
+                );
+
+                match decoded {
+                    Ok(Some(decoded)) => {
+                        if used_direct {
+                            if let Some(camera) = camera.as_mut()
+                                && let Err(err) = camera.commit_frame()
+                            {
+                                warn!("no se pudo publicar el frame en la cámara virtual: {err}");
+                            }
+                        } else if let Some(camera) = camera.as_mut()
+                            && let Some(yuv) = decoded.yuv.as_ref()
+                            && let Err(err) = camera.write_frame(yuv)
+                        {
+                            warn!("no se pudo escribir el frame en la cámara virtual: {err}");
+                        }
+
+                        let offset = clock_offset_us.load(Ordering::Relaxed);
+                        if offset != NO_OFFSET && last_latency.elapsed() >= LATENCY_INTERVAL {
+                            last_latency = Instant::now();
+                            let now = monotonic_us() as i64;
+                            let capture = frame.timestamp_us as i64 - offset;
+                            let latency_us = (now - capture).clamp(0, 60_000_000);
+                            debug!(
+                                "latencia pts={} offset={offset} now={now} us={latency_us}",
+                                frame.timestamp_us
+                            );
+                            let _ =
+                                events.try_send(ServerEvent::LatencyMs((latency_us / 1000) as u32));
+                        }
+                        if let Some(preview) = decoded.preview
+                            && let Err(mpsc::error::TrySendError::Full(dropped)) =
+                                frames.try_send(preview)
+                        {
+                            debug!("frame descartado: la UI no consume tan rápido");
+                            drop(dropped);
+                        }
+                    }
+                    Ok(None) => {
+                        if used_direct && let Some(camera) = camera.as_mut() {
+                            camera.cancel_frame();
+                        }
+                    }
+                    Err(DecodeError::MissingParameters) => {
+                        if used_direct && let Some(camera) = camera.as_mut() {
+                            camera.cancel_frame();
+                        }
+                        let _ = signals.try_send(DecodeSignal::NeedKeyframe);
+                    }
+                    Err(err) => {
+                        if used_direct && let Some(camera) = camera.as_mut() {
+                            camera.cancel_frame();
+                        }
+                        warn!("error decodificando frame: {err}");
+                        let _ = events.try_send(ServerEvent::DecodeError(err.to_string()));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(camera) = vcam.as_ref() {
+        let _ = lock_camera(camera).stop();
+    }
 }

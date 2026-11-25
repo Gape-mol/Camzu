@@ -1,0 +1,17 @@
+[package]
+name = "camzu-vcam-verify"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vcam-verify"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+camzu-vcam-ipc = { version = "0.1.0", path = "../vcam-ipc" }
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+windows-core.workspace = true

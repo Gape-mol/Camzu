@@ -27,6 +27,17 @@ pub const TOKEN_LEN: usize = 32;
 /// Capacidades negociadas en el handshake (§7.5).
 pub const CAP_CONTROL: u32 = 0x0002;
 pub const CAP_RESUME: u32 = 0x0004;
+/// El receptor acepta `Control(Pause)` y `Control(Resume)` (§10.2).
+pub const CAP_PAUSE: u32 = 0x0008;
+
+/// Operaciones de `Control` (§10.2).
+pub mod control_op {
+    pub const REQUEST_KEYFRAME: u8 = 0x01;
+    /// Desktop → teléfono: liberar cámara y encoder sin cerrar la sesión.
+    pub const PAUSE: u8 = 0x02;
+    /// Desktop → teléfono: volver a arrancar cámara y encoder.
+    pub const RESUME: u8 = 0x03;
+}
 
 /// Genera un token de emparejamiento o de reanudación con el CSPRNG del SO.
 pub fn generate_token() -> [u8; TOKEN_LEN] {
@@ -848,6 +859,58 @@ mod tests {
             parse_header(bad[..24].try_into().unwrap()),
             Err(ProtocolError::PayloadTooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn pause_and_resume_control_round_trip() {
+        for op in [control_op::PAUSE, control_op::RESUME] {
+            let msg = Message::new(Payload::Control(Control {
+                op,
+                status: 0,
+                request_id: 77,
+                data: Vec::new(),
+            }))
+            .with_seq(3);
+            let bytes = msg.encode();
+            let header: &[u8; 24] = bytes[..24].try_into().unwrap();
+            let (ty, flags, _, seq, _, payload_len) = parse_header(header).unwrap();
+            assert_eq!(flags, 0);
+            assert_eq!(seq, 3);
+            assert_eq!(payload_len, 8);
+            match decode_payload(ty, &bytes[24..]).unwrap() {
+                Payload::Control(c) => {
+                    assert_eq!(c.op, op);
+                    assert_eq!(c.status, 0);
+                    assert_eq!(c.request_id, 77);
+                    assert!(c.data.is_empty());
+                }
+                other => panic!("se esperaba Control, llegó {other:?}"),
+            }
+        }
+        assert_eq!(CAP_PAUSE, 0x0008);
+        assert_ne!(CAP_PAUSE & CAP_CONTROL, CAP_CONTROL);
+    }
+
+    #[test]
+    fn control_response_keeps_response_flag() {
+        let msg = Message::new(Payload::Control(Control {
+            op: control_op::PAUSE,
+            status: 0,
+            request_id: 9,
+            data: Vec::new(),
+        }))
+        .with_flags(FLAG_RESPONSE);
+        let bytes = msg.encode();
+        let header: &[u8; 24] = bytes[..24].try_into().unwrap();
+        let (ty, flags, _, _, _, _) = parse_header(header).unwrap();
+        assert_eq!(flags & FLAG_RESPONSE, FLAG_RESPONSE);
+        match decode_payload(ty, &bytes[24..]).unwrap() {
+            Payload::Control(c) => {
+                assert_eq!(c.op, control_op::PAUSE);
+                assert_eq!(c.request_id, 9);
+            }
+            other => panic!("se esperaba Control, llegó {other:?}"),
+        }
     }
 
     #[tokio::test]

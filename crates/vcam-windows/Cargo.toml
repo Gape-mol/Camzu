@@ -6,8 +6,11 @@ license.workspace = true
 
 [dependencies]
 camzu-core = { version = "0.1.0", path = "../core" }
+camzu-vcam-ipc = { version = "0.1.0", path = "../vcam-ipc" }
 anyhow.workspace = true
+tracing.workspace = true
 
 # Dependencias que solo se compilan en Windows:
-# [target.'cfg(windows)'.dependencies]
-# windows = { version = "0.58", features = ["Win32_Media_MediaFoundation"] }
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+windows-core.workspace = true

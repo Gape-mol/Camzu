@@ -2,11 +2,19 @@
 //! Generado con: ffmpeg -f lavfi -i testsrc2=size=128x96:rate=30 -t 1
 //!   -c:v libx264 -preset ultrafast -g 15 -pix_fmt yuv420p -f h264 test.h264
 
-use std::{net::SocketAddr, time::Duration};
+use std::{
+    net::SocketAddr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use camzu_core::{
+    Frame, FrameBuffer, PixelFormat, VirtualCamera,
     protocol::{
-        Bye, CAP_CONTROL, CAP_RESUME, Hello, Message, Payload, TOKEN_LEN, VideoConfig, ack, bye,
+        CAP_CONTROL, CAP_RESUME, Hello, Message, Payload, TOKEN_LEN, VideoConfig, ack,
         read_message, write_message,
     },
     server::{Server, ServerConfig, ServerEvent},
@@ -44,33 +52,8 @@ fn with_start_code(nal: &[u8]) -> Vec<u8> {
     out
 }
 
-#[tokio::test]
-async fn server_decodes_h264_to_rgba() {
-    let token = [0x42u8; TOKEN_LEN];
-    let (frames_tx, mut frames_rx) = mpsc::channel(1);
-    let (events_tx, mut events_rx) = mpsc::channel(16);
-    let server = tokio::spawn(
-        Server::new(ServerConfig {
-            bind_addr: "127.0.0.1:0".parse().unwrap(),
-            token,
-            device_name: "test".into(),
-        })
-        .run(frames_tx, events_tx),
-    );
-
-    let addr: SocketAddr = loop {
-        let event = timeout(Duration::from_secs(2), events_rx.recv())
-            .await
-            .expect("timeout esperando Listening")
-            .expect("canal de eventos cerrado");
-        if let ServerEvent::Listening(addr) = event {
-            break addr;
-        }
-    };
-
-    let mut stream = TcpStream::connect(addr)
-        .await
-        .expect("conectar al servidor");
+/// Empareja y envía el stream de prueba completo por `stream`.
+async fn connect_and_stream(stream: &mut TcpStream, token: [u8; TOKEN_LEN]) {
     let hello = Message::new(Payload::Hello(Hello {
         auth_method: 0,
         token,
@@ -81,12 +64,10 @@ async fn server_decodes_h264_to_rgba() {
         name: "test".into(),
     }))
     .with_seq(0);
-    write_message(&mut stream, &hello)
-        .await
-        .expect("enviar Hello");
+    write_message(stream, &hello).await.expect("enviar Hello");
 
     let mut buf = Vec::new();
-    let ack = timeout(Duration::from_secs(2), read_message(&mut stream, &mut buf))
+    let ack = timeout(Duration::from_secs(2), read_message(stream, &mut buf))
         .await
         .expect("timeout esperando HelloAck")
         .expect("leer HelloAck");
@@ -120,7 +101,7 @@ async fn server_decodes_h264_to_rgba() {
         pps: pps.clone(),
     }))
     .with_seq(seq);
-    write_message(&mut stream, &config)
+    write_message(stream, &config)
         .await
         .expect("enviar VideoConfig");
 
@@ -142,10 +123,49 @@ async fn server_decodes_h264_to_rgba() {
             .with_seq(seq)
             .with_flags(flags)
             .with_timestamp(seq as u64 * 33_333);
-        write_message(&mut stream, &frame_msg)
+        write_message(stream, &frame_msg)
             .await
             .expect("enviar VideoFrame");
     }
+}
+
+async fn serve(
+    server: Server,
+) -> (
+    mpsc::Receiver<Frame>,
+    SocketAddr,
+    tokio::task::JoinHandle<anyhow::Result<()>>,
+) {
+    let (frames_tx, frames_rx) = mpsc::channel(1);
+    let (events_tx, mut events_rx) = mpsc::channel(16);
+    let handle = tokio::spawn(server.run(frames_tx, events_tx));
+
+    let addr = loop {
+        let event = timeout(Duration::from_secs(2), events_rx.recv())
+            .await
+            .expect("timeout esperando Listening")
+            .expect("canal de eventos cerrado");
+        if let ServerEvent::Listening(addr) = event {
+            break addr;
+        }
+    };
+    (frames_rx, addr, handle)
+}
+
+#[tokio::test]
+async fn server_decodes_h264_to_rgba() {
+    let token = [0x42u8; TOKEN_LEN];
+    let (mut frames_rx, addr, server) = serve(Server::new(ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        token,
+        device_name: "test".into(),
+    }))
+    .await;
+
+    let mut stream = TcpStream::connect(addr)
+        .await
+        .expect("conectar al servidor");
+    connect_and_stream(&mut stream, token).await;
 
     let frame = timeout(Duration::from_secs(5), frames_rx.recv())
         .await
@@ -153,16 +173,184 @@ async fn server_decodes_h264_to_rgba() {
         .expect("canal de frames cerrado");
     assert_eq!(frame.width, 128);
     assert_eq!(frame.height, 96);
-    assert_eq!(frame.data.len(), 128 * 96 * 4);
+    // El canal de frames lleva la vista previa RGBA, no el frame YUV completo.
+    assert_eq!(frame.format, PixelFormat::Rgba);
+    assert_eq!(frame.strides[0], 128 * 4);
+    assert_eq!(frame.planes[0].len(), 128 * 96 * 4);
     assert!(
-        frame.data.iter().any(|b| *b != 0),
+        frame.planes[0].iter().any(|b| *b != 0),
         "frame completamente negro"
     );
 
-    let bye = Message::new(Payload::Bye(Bye {
-        reason: bye::NORMAL,
-        msg: "fin".into(),
-    }));
-    let _ = write_message(&mut stream, &bye).await;
     server.abort();
+}
+
+#[derive(Debug, Clone)]
+struct Committed {
+    width: u32,
+    height: u32,
+    format: PixelFormat,
+    y: Vec<u8>,
+    uv: Vec<u8>,
+}
+
+/// Cámara virtual de prueba: escribe directo en sus propios planos y guarda una
+/// copia al publicar.
+struct TestCamera {
+    planes: [Vec<u8>; 3],
+    size: (u32, u32),
+    committed: Arc<Mutex<Option<Committed>>>,
+    writes: Arc<AtomicUsize>,
+}
+
+impl TestCamera {
+    fn new() -> (Self, Arc<Mutex<Option<Committed>>>, Arc<AtomicUsize>) {
+        let committed = Arc::new(Mutex::new(None));
+        let writes = Arc::new(AtomicUsize::new(0));
+        (
+            Self {
+                planes: [Vec::new(), Vec::new(), Vec::new()],
+                size: (0, 0),
+                committed: Arc::clone(&committed),
+                writes: Arc::clone(&writes),
+            },
+            committed,
+            writes,
+        )
+    }
+}
+
+impl VirtualCamera for TestCamera {
+    fn preferred_format(&self) -> PixelFormat {
+        PixelFormat::Nv12
+    }
+
+    fn start(&mut self, width: u32, height: u32, _fps: u32) -> anyhow::Result<()> {
+        self.size = (width, height);
+        Ok(())
+    }
+
+    fn write_frame(&mut self, _frame: &Frame) -> anyhow::Result<()> {
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn begin_frame(
+        &mut self,
+        width: u32,
+        height: u32,
+        _timestamp_us: u64,
+    ) -> Option<FrameBuffer<'_>> {
+        let width = width.max(self.size.0);
+        let height = height.max(self.size.1);
+        self.size = (width, height);
+        self.planes[0].resize(width as usize * height as usize, 0);
+        self.planes[1].resize(width as usize * (height as usize).div_ceil(2), 0);
+        self.planes[2].clear();
+        let [y, uv, empty] = &mut self.planes;
+        Some(FrameBuffer {
+            width,
+            height,
+            format: PixelFormat::Nv12,
+            full_range: false,
+            timestamp_us: 0,
+            planes: [y, uv, empty],
+            strides: [width as usize, width as usize, 0],
+        })
+    }
+
+    fn commit_frame(&mut self) -> anyhow::Result<()> {
+        let (width, height) = self.size;
+        *self.committed.lock().expect("mutex") = Some(Committed {
+            width,
+            height,
+            format: PixelFormat::Nv12,
+            y: self.planes[0].clone(),
+            uv: self.planes[1].clone(),
+        });
+        Ok(())
+    }
+
+    fn cancel_frame(&mut self) {}
+
+    fn stop(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn viewers_enable_direct_nv12_into_vcam() {
+    let token = [0x43u8; TOKEN_LEN];
+    let (camera, committed, writes) = TestCamera::new();
+    let server = Server::new(ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        token,
+        device_name: "test".into(),
+    })
+    .with_vcam(Box::new(camera));
+    let handle = server.handle();
+    handle.set_vcam_viewers(1);
+
+    let (mut frames_rx, addr, server_task) = serve(server).await;
+    let mut stream = TcpStream::connect(addr)
+        .await
+        .expect("conectar al servidor");
+    connect_and_stream(&mut stream, token).await;
+
+    let mut committed_frame = None;
+    for _ in 0..40 {
+        if let Some(frame) = committed.lock().expect("mutex").clone() {
+            committed_frame = Some(frame);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let frame = committed_frame.expect("la cámara virtual no recibió ningún frame");
+    assert_eq!(frame.width, 128);
+    assert_eq!(frame.height, 96);
+    assert_eq!(frame.format, PixelFormat::Nv12);
+    assert_eq!(frame.y.len(), 128 * 96);
+    assert_eq!(frame.uv.len(), 128 * 48);
+    assert!(frame.y.iter().any(|b| *b != 0), "Y completamente negro");
+    assert_eq!(
+        writes.load(Ordering::Relaxed),
+        0,
+        "no debería usarse la ruta con copia intermedia"
+    );
+
+    // La preview sigue llegando aunque el YUV vaya a la cámara virtual.
+    let preview = timeout(Duration::from_secs(2), frames_rx.recv())
+        .await
+        .expect("timeout esperando preview")
+        .expect("canal cerrado");
+    assert_eq!(preview.format, PixelFormat::Rgba);
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn without_viewers_no_yuv_is_produced() {
+    let token = [0x44u8; TOKEN_LEN];
+    let (camera, committed, writes) = TestCamera::new();
+    let server = Server::new(ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        token,
+        device_name: "test".into(),
+    })
+    .with_vcam(Box::new(camera));
+
+    let (_frames_rx, addr, server_task) = serve(server).await;
+    let mut stream = TcpStream::connect(addr)
+        .await
+        .expect("conectar al servidor");
+    connect_and_stream(&mut stream, token).await;
+
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        committed.lock().expect("mutex").is_none(),
+        "no debería publicarse YUV sin consumidores"
+    );
+    assert_eq!(writes.load(Ordering::Relaxed), 0);
+
+    server_task.abort();
 }

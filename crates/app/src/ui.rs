@@ -1,22 +1,32 @@
-//! Ventana Slint: recibe frames RGBA del servidor y los presenta.
+//! Ventana Slint y puente entre el servidor y la interfaz.
+//!
+//! La UI no se redibuja por un timer de 60 Hz: el servidor deja el último frame
+//! y los eventos en un estado compartido y programa **una** actualización en el
+//! event loop (latest-wins). El único timer periódico es de 1 s y solo reacciona
+//! a mensajes de Windows (`WM_SIZE`, `WM_ACTIVATE`, …) para reajustar la barra
+//! de título y el estado de visibilidad.
 
 use std::{
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use camzu_core::{
     Frame,
-    server::{ServerEvent, ServerHandle},
+    server::{Server, ServerEvent, ServerHandle},
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
-use tracing::debug;
+use tracing::{debug, warn};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, GWL_STYLE, GWLP_WNDPROC, GetWindowLongPtrW, HWND_TOP, IsZoomed, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WM_NCACTIVATE, WM_NCCALCSIZE, WS_CAPTION,
+    CallWindowProcW, GWL_STYLE, GWLP_WNDPROC, GetWindowLongPtrW, HWND_TOP, IsIconic,
+    IsWindowVisible, IsZoomed, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOMOVE,
+    SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_NCACTIVATE, WM_NCCALCSIZE,
+    WM_SHOWWINDOW, WM_SIZE, WM_WINDOWPOSCHANGED, WS_CAPTION,
 };
 
 slint::include_modules!();
@@ -24,9 +34,11 @@ slint::include_modules!();
 pub struct UiContext {
     pub host: String,
     pub port: u16,
-    pub handle: ServerHandle,
     pub rotate_token: bool,
     pub usb: bool,
+    /// Sondea cuántas apps tienen abierta la cámara virtual. Lo implementa el
+    /// backend de Windows; en otros SO devuelve 0.
+    pub viewers: Arc<dyn Fn() -> u32 + Send + Sync>,
 }
 
 fn hwnd_of(window: &slint::Window) -> Option<windows_sys::Win32::Foundation::HWND> {
@@ -41,6 +53,9 @@ fn hwnd_of(window: &slint::Window) -> Option<windows_sys::Win32::Foundation::HWN
 }
 
 static ORIGINAL_PROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// El subclass marca este flag cuando cambia algo que afecta al marco o a la
+/// visibilidad; el timer de 1 s lo consume y hace el trabajo pesado.
+static WINDOW_DIRTY: AtomicBool = AtomicBool::new(true);
 
 /// Evita que Windows dibuje el área no cliente (la barra nativa que aparecía con Alt+Tab).
 unsafe extern "system" fn frameless_proc(
@@ -52,7 +67,13 @@ unsafe extern "system" fn frameless_proc(
     // SAFETY: ORIGINAL_PROC solo contiene el WNDPROC devuelto por SetWindowLongPtrW
     // tras instalar el subclass; mientras esta función pueda llamarse, es distinto de 0.
     let original: windows_sys::Win32::UI::WindowsAndMessaging::WNDPROC =
-        unsafe { std::mem::transmute(ORIGINAL_PROC.load(std::sync::atomic::Ordering::Relaxed)) };
+        unsafe { std::mem::transmute(ORIGINAL_PROC.load(Ordering::Relaxed)) };
+    match msg {
+        WM_NCCALCSIZE | WM_NCACTIVATE | WM_SIZE | WM_WINDOWPOSCHANGED | WM_SHOWWINDOW => {
+            WINDOW_DIRTY.store(true, Ordering::Relaxed);
+        }
+        _ => {}
+    }
     // SAFETY: hwnd es válido mientras la ventana exista y el WNDPROC original es válido;
     // se reenvían los mismos argumentos (lParam = -1 en WM_NCACTIVATE es valor válido).
     unsafe {
@@ -68,7 +89,6 @@ unsafe extern "system" fn frameless_proc(
 }
 
 fn install_frameless_proc(hwnd: windows_sys::Win32::Foundation::HWND) {
-    use std::sync::atomic::Ordering;
     if ORIGINAL_PROC.load(Ordering::Relaxed) != 0 {
         return;
     }
@@ -120,6 +140,15 @@ fn hide_native_titlebar(window: &slint::Window) {
     }
 }
 
+/// `true` si la ventana puede pintar: existe, no está oculta ni minimizada.
+fn window_is_visible(window: &slint::Window) -> bool {
+    let Some(hwnd) = hwnd_of(window) else {
+        return true;
+    };
+    // SAFETY: ambas funciones solo consultan el estado de un HWND válido.
+    unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
+}
+
 /// Código corto «ABC-DEF» para mostrar bajo el QR (el token completo viaja solo dentro del QR).
 fn short_code(uri: &str) -> String {
     let token = uri.rsplit("token=").next().unwrap_or_default();
@@ -167,7 +196,7 @@ fn generate_pairing(
                 }
             }
             Err(err) => {
-                tracing::warn!("no se pudo generar el QR: {err}");
+                warn!("no se pudo generar el QR: {err}");
             }
         }
     });
@@ -176,137 +205,383 @@ fn generate_pairing(
     }
 }
 
+/// Estado compartido entre el hilo del servidor (productor) y el event loop.
+struct BridgeInner {
+    update_scheduled: bool,
+    frame: Option<Frame>,
+    events: Vec<ServerEvent>,
+    paired_once: bool,
+    fps_count: u32,
+    fps_start: Instant,
+    page: i32,
+    window_visible: bool,
+    manual_pause: bool,
+    /// Consumidores de la cámara virtual; lo publica el backend y lo sondea el
+    /// timer de 1 s.
+    vcam_viewers: u32,
+}
+
+pub struct UiBridge {
+    ui: slint::Weak<App>,
+    handle: ServerHandle,
+    host: String,
+    port: u16,
+    inner: Arc<Mutex<BridgeInner>>,
+}
+
+impl UiBridge {
+    fn new(ui: slint::Weak<App>, handle: ServerHandle, host: String, port: u16) -> Self {
+        let bridge = Self {
+            ui,
+            handle,
+            host,
+            port,
+            inner: Arc::new(Mutex::new(BridgeInner {
+                update_scheduled: false,
+                frame: None,
+                events: Vec::new(),
+                paired_once: false,
+                fps_count: 0,
+                fps_start: Instant::now(),
+                page: 0,
+                window_visible: true,
+                manual_pause: false,
+                vcam_viewers: 0,
+            })),
+        };
+        bridge.apply_interest();
+        bridge
+    }
+
+    fn lock(&self) -> MutexGuard<'_, BridgeInner> {
+        match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    pub fn push_frame(&self, frame: Frame) {
+        {
+            let mut inner = self.lock();
+            inner.frame = Some(frame);
+            inner.fps_count += 1;
+        }
+        self.schedule();
+    }
+
+    pub fn push_event(&self, event: ServerEvent) {
+        self.lock().events.push(event);
+        self.schedule();
+    }
+
+    /// Cambia de página (Inicio/Transmisión/Ajustes) y recalcula el interés.
+    pub fn set_page(&self, page: i32) {
+        self.lock().page = page;
+        self.apply_interest();
+    }
+
+    /// Alterna la pausa manual del usuario.
+    pub fn toggle_pause(&self) -> bool {
+        let paused = {
+            let mut inner = self.lock();
+            inner.manual_pause = !inner.manual_pause;
+            inner.manual_pause
+        };
+        self.apply_interest();
+        paused
+    }
+
+    /// Publica cuántas apps tienen abierta la cámara virtual. Con 0 se puede
+    /// pausar el teléfono; con 1 o más hay que seguir transmitiendo aunque la
+    /// preview esté oculta.
+    pub fn set_vcam_viewers(&self, viewers: u32) {
+        {
+            let mut inner = self.lock();
+            if inner.vcam_viewers == viewers {
+                return;
+            }
+            inner.vcam_viewers = viewers;
+        }
+        self.handle.set_vcam_viewers(viewers);
+        self.apply_interest();
+    }
+
+    /// Actualiza si la ventana puede pintar y ajusta el interés de la preview.
+    pub fn refresh_window_state(&self, window: &slint::Window) {
+        let visible = window_is_visible(window);
+        {
+            let mut inner = self.lock();
+            if inner.window_visible == visible {
+                return;
+            }
+            inner.window_visible = visible;
+        }
+        if let Some(app) = self.ui.upgrade() {
+            app.set_window_visible(visible);
+        }
+        self.apply_interest();
+    }
+
+    /// Publica en el servidor si hace falta la preview y si hay que transmitir.
+    ///
+    /// `should_stream = !manual_pause && (preview_visible || vcam_viewers > 0)`
+    /// (§10.2 del protocolo y §1 del plan de rendimiento).
+    fn apply_interest(&self) {
+        let (page, visible, paused, viewers) = {
+            let inner = self.lock();
+            (
+                inner.page,
+                inner.window_visible,
+                inner.manual_pause,
+                inner.vcam_viewers,
+            )
+        };
+        let preview = page == 1 && visible;
+        let streaming = !paused && (preview || viewers > 0);
+        self.handle.set_preview(preview);
+        self.handle.set_streaming(streaming);
+    }
+
+    /// Programa una única actualización en el event loop (latest-wins).
+    fn schedule(&self) {
+        {
+            let mut inner = self.lock();
+            if inner.update_scheduled {
+                return;
+            }
+            inner.update_scheduled = true;
+        }
+
+        let ui = self.ui.clone();
+        let state = Arc::clone(&self.inner);
+        let handle = self.handle.clone();
+        let host = self.host.clone();
+        let port = self.port;
+        let result = slint::invoke_from_event_loop(move || {
+            let app = ui.upgrade();
+            let (frame, events, fps) = {
+                let mut inner = match state.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                inner.update_scheduled = false;
+                let frame = inner.frame.take();
+                let events = std::mem::take(&mut inner.events);
+                let fps = if inner.fps_start.elapsed() >= Duration::from_secs(1) {
+                    let fps = (inner.fps_count as f64 / inner.fps_start.elapsed().as_secs_f64())
+                        .round() as u32;
+                    inner.fps_count = 0;
+                    inner.fps_start = Instant::now();
+                    Some(fps)
+                } else {
+                    None
+                };
+                (frame, events, fps)
+            };
+            let Some(app) = app else {
+                return;
+            };
+            apply_events(&app, &state, &handle, &host, port, events);
+            if let Some(frame) = frame {
+                present_frame(&app, frame);
+            }
+            if let Some(fps) = fps {
+                app.set_fps(fps.to_string().into());
+                app.set_fps_value(fps as i32);
+            }
+        });
+
+        if result.is_err() {
+            // El event loop aún no está listo; el siguiente push reintenta.
+            self.lock().update_scheduled = false;
+        }
+    }
+}
+
+fn apply_events(
+    app: &App,
+    state: &Arc<Mutex<BridgeInner>>,
+    handle: &ServerHandle,
+    host: &str,
+    port: u16,
+    events: Vec<ServerEvent>,
+) {
+    for event in events {
+        match event {
+            ServerEvent::Listening(addr) => {
+                app.set_status_text(format!("Escuchando en {addr}").into());
+            }
+            ServerEvent::ClientConnected(_) => {
+                let mut inner = match state.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                inner.paired_once = true;
+                drop(inner);
+                app.set_connected(true);
+                app.set_status_text("Teléfono conectado".into());
+            }
+            ServerEvent::ClientDisconnected { reason } => {
+                app.set_connected(false);
+                app.set_status_text(format!("Desconectado: {reason}").into());
+                app.set_has_frame(false);
+                let rotate = {
+                    let mut inner = match state.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    inner.frame = None;
+                    std::mem::take(&mut inner.paired_once)
+                };
+                if rotate {
+                    generate_pairing(app.as_weak(), handle.clone(), host.to_string(), port, true);
+                }
+            }
+            ServerEvent::DecodeError(err) => {
+                app.set_status_text(format!("Error de vídeo: {err}").into());
+            }
+            ServerEvent::VideoConfig { width, height, fps } => {
+                app.set_resolution(format!("{width}x{height}").into());
+                app.set_source_fps(fps.to_string().into());
+                app.set_fps_value(fps as i32);
+            }
+            ServerEvent::Device { name } => {
+                app.set_device_name(name.into());
+            }
+            ServerEvent::Bitrate(kbps) => {
+                let mbps = kbps as f32 / 1000.0;
+                app.set_bitrate_value(format!("{mbps:.1}").into());
+                app.set_bitrate_number(mbps);
+            }
+            ServerEvent::LatencyMs(ms) => {
+                app.set_latency(format!("{ms} ms").into());
+                app.set_latency_value(ms.to_string().into());
+                app.set_latency_number(ms as f32);
+            }
+            ServerEvent::StreamState {
+                streaming,
+                supported,
+            } => {
+                app.set_pause_supported(supported);
+                if !supported {
+                    app.set_paused(false);
+                    app.set_status_text("El teléfono no admite pausar la cámara".into());
+                } else if !streaming {
+                    app.set_status_text("Cámara en pausa".into());
+                } else {
+                    app.set_status_text("Teléfono conectado".into());
+                }
+            }
+        }
+    }
+}
+
+/// El handle vive en el `UiBridge`, no en el estado; se reconstruye desde el
+/// propio componente para no duplicar la fuente de verdad.
+fn present_frame(app: &App, frame: Frame) {
+    let width = frame.width;
+    let height = frame.height;
+    if width == 0 || height == 0 || frame.planes[0].is_empty() {
+        return;
+    }
+    let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&frame.planes[0], width, height);
+    app.set_frame(Image::from_rgba8(buffer));
+    app.set_has_frame(true);
+}
+
 /// Corre el event loop en el hilo llamador (debe ser el hilo principal).
-pub fn run(
-    frames: mpsc::Receiver<Frame>,
-    events: mpsc::Receiver<ServerEvent>,
-    ctx: UiContext,
-) -> Result<()> {
+pub fn run(server: Server, ctx: UiContext) -> Result<()> {
     let app = App::new()?;
     app.set_host(ctx.host.clone().into());
     app.set_port(ctx.port as i32);
     app.set_connection_mode(if ctx.usb { "USB" } else { "WiFi" }.into());
-    let frames = Arc::new(Mutex::new(frames));
-    let events = Arc::new(Mutex::new(events));
 
-    let fps_counter = Arc::new(Mutex::new((0u32, Instant::now())));
-    let counter_for_timer = Arc::clone(&fps_counter);
-    let ui = app.as_weak();
-    let frames_for_timer = Arc::clone(&frames);
-    let events_for_timer = Arc::clone(&events);
-    let pairing_handle = ctx.handle.clone();
-    let pairing_host = ctx.host.clone();
-    let pairing_port = ctx.port;
-    let mut paired_once = false;
-    let mut star_progress = 0.0f32;
+    let handle = server.handle();
+    let bridge = Arc::new(UiBridge::new(
+        app.as_weak(),
+        handle.clone(),
+        ctx.host.clone(),
+        ctx.port,
+    ));
 
-    let timer = slint::Timer::default();
-    timer.start(
-        slint::TimerMode::Repeated,
-        Duration::from_millis(16),
-        move || {
-            let Some(ui) = ui.upgrade() else {
-                return;
-            };
-            // Windows (winit) puede devolver el estilo con barra nativa al activar la ventana
-            // (Alt+Tab, restaurar...). Se comprueba cada tick y se vuelve a quitar.
-            if let Some(hwnd) = hwnd_of(ui.window()) {
-                install_frameless_proc(hwnd);
-            }
-            if let Some(hwnd) = hwnd_of(ui.window())
-                && has_native_caption(hwnd)
+    // Hilo del servidor: runtime de un solo hilo + una tarea que alimenta el
+    // puente. No hay hilos intermedios ni bloqueo de FFmpeg en el reactor.
+    let server_bridge = Arc::clone(&bridge);
+    std::thread::Builder::new()
+        .name("camzu-server".into())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
             {
-                hide_native_titlebar(ui.window());
-            }
-            star_progress = (star_progress + 0.0025) % 1.0;
-            ui.set_star_progress(star_progress);
-
-            if let Ok(guard) = events_for_timer.lock() {
-                while let Ok(event) = guard.try_recv() {
-                    match event {
-                        ServerEvent::Listening(addr) => {
-                            ui.set_status_text(format!("Escuchando en {addr}").into());
-                        }
-                        ServerEvent::ClientConnected(_) => {
-                            paired_once = true;
-                            ui.set_connected(true);
-                            ui.set_status_text("Teléfono conectado".into());
-                        }
-                        ServerEvent::ClientDisconnected { reason } => {
-                            ui.set_connected(false);
-                            ui.set_status_text(format!("Desconectado: {reason}").into());
-                            ui.set_has_frame(false);
-                            if paired_once {
-                                paired_once = false;
-                                generate_pairing(
-                                    ui.as_weak(),
-                                    pairing_handle.clone(),
-                                    pairing_host.clone(),
-                                    pairing_port,
-                                    true,
-                                );
-                            }
-                        }
-                        ServerEvent::DecodeError(err) => {
-                            ui.set_status_text(format!("Error de vídeo: {err}").into());
-                        }
-                        ServerEvent::VideoConfig { width, height, fps } => {
-                            ui.set_resolution(format!("{width}x{height}").into());
-                            ui.set_source_fps(fps.to_string().into());
-                            ui.set_fps_value(fps as i32);
-                        }
-                        ServerEvent::Device { name } => {
-                            ui.set_device_name(name.into());
-                        }
-                        ServerEvent::Bitrate(kbps) => {
-                            let mbps = kbps as f32 / 1000.0;
-                            ui.set_bitrate_value(format!("{mbps:.1}").into());
-                            ui.set_bitrate_number(mbps);
-                        }
-                        ServerEvent::LatencyMs(ms) => {
-                            ui.set_latency(format!("{ms} ms").into());
-                            ui.set_latency_value(ms.to_string().into());
-                            ui.set_latency_number(ms as f32);
-                        }
+                Ok(runtime) => runtime,
+                Err(err) => {
+                    warn!("no se pudo iniciar el runtime de tokio: {err}");
+                    return;
+                }
+            };
+            runtime.block_on(async move {
+                let (frames_tx, mut frames_rx) = tokio::sync::mpsc::channel::<Frame>(1);
+                let (events_tx, mut events_rx) = tokio::sync::mpsc::channel::<ServerEvent>(16);
+                let runner = tokio::spawn(server.run(frames_tx, events_tx));
+                loop {
+                    tokio::select! {
+                        Some(frame) = frames_rx.recv() => server_bridge.push_frame(frame),
+                        Some(event) = events_rx.recv() => server_bridge.push_event(event),
+                        else => break,
                     }
                 }
-            }
-
-            if let Ok(guard) = frames_for_timer.lock() {
-                while let Ok(frame) = guard.try_recv() {
-                    let width = frame.width;
-                    let height = frame.height;
-                    let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                        &frame.data,
-                        width,
-                        height,
-                    );
-                    ui.set_frame(Image::from_rgba8(buffer));
-                    ui.set_has_frame(true);
-                    ui.set_resolution(format!("{width}x{height}").into());
-
-                    if let Ok(mut counter) = counter_for_timer.lock() {
-                        counter.0 += 1;
-                        let elapsed = counter.1.elapsed();
-                        if elapsed >= Duration::from_secs(1) {
-                            let fps = (counter.0 as f64 / elapsed.as_secs_f64()).round() as u32;
-                            ui.set_fps(fps.to_string().into());
-                            ui.set_fps_value(fps as i32);
-                            counter.0 = 0;
-                            counter.1 = Instant::now();
-                        }
-                    }
+                if let Err(err) = runner.await {
+                    warn!("el servidor terminó: {err:#}");
                 }
-            }
-        },
-    );
+            });
+        })
+        .context("no se pudo crear el hilo camzu-server")?;
 
     generate_pairing(
         app.as_weak(),
-        ctx.handle.clone(),
+        handle.clone(),
         ctx.host.clone(),
         ctx.port,
         ctx.rotate_token,
+    );
+    let page_bridge = Arc::clone(&bridge);
+    app.on_page_changed(move |page| page_bridge.set_page(page));
+
+    let pause_bridge = Arc::clone(&bridge);
+    let pause_ui = app.as_weak();
+    app.on_pause_toggled(move || {
+        let paused = pause_bridge.toggle_pause();
+        if let Some(ui) = pause_ui.upgrade() {
+            ui.set_paused(paused);
+        }
+    });
+
+    // Timer de 1 s: solo actúa si el subclass marcó la ventana como sucia.
+    // También publica el contador de consumidores que escribe FrameServer.
+    let tick_ui = app.as_weak();
+    let tick_bridge = Arc::clone(&bridge);
+    let tick_viewers = Arc::clone(&ctx.viewers);
+    let tick_timer = slint::Timer::default();
+    tick_timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_secs(1),
+        move || {
+            tick_bridge.set_vcam_viewers(tick_viewers());
+            if !WINDOW_DIRTY.swap(false, Ordering::Relaxed) {
+                return;
+            }
+            let Some(ui) = tick_ui.upgrade() else {
+                return;
+            };
+            if let Some(hwnd) = hwnd_of(ui.window()) {
+                install_frameless_proc(hwnd);
+                if has_native_caption(hwnd) {
+                    hide_native_titlebar(ui.window());
+                }
+            }
+            tick_bridge.refresh_window_state(ui.window());
+        },
     );
 
     let win_ui = app.as_weak();
@@ -335,12 +610,14 @@ pub fn run(
             }
         }
     });
-    let win_ui = app.as_weak();
     app.on_close_window(move || {
-        if let Some(ui) = win_ui.upgrade() {
-            let _ = ui;
-            let _ = slint::quit_event_loop();
-        }
+        let _ = slint::quit_event_loop();
+    });
+
+    // Primera actualización cuando el event loop ya está vivo.
+    let kick = Arc::clone(&bridge);
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        kick.schedule();
     });
 
     app.run()?;

@@ -3,23 +3,28 @@ mod ui;
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
-    sync::mpsc,
-    thread,
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, bail};
 use camzu_core::{
-    Frame, generate_token,
+    generate_token,
     protocol::DEFAULT_PORT,
-    server::{Server, ServerConfig, ServerEvent},
+    server::{Server, ServerConfig},
 };
-use tracing::{info, warn};
+use tracing::info;
+
+#[cfg(windows)]
+use camzu_vcam_windows::WindowsVirtualCamera;
 
 struct Args {
     port: u16,
     token: Option<[u8; 32]>,
     host: Option<Ipv4Addr>,
     usb: bool,
+    no_vcam: bool,
+    install_vcam: bool,
+    uninstall_vcam: bool,
 }
 
 fn parse_args() -> Result<Args> {
@@ -29,6 +34,9 @@ fn parse_args() -> Result<Args> {
         token: None,
         host: None,
         usb: false,
+        no_vcam: false,
+        install_vcam: false,
+        uninstall_vcam: false,
     };
     let mut i = 0;
     while i < args.len() {
@@ -64,10 +72,15 @@ fn parse_args() -> Result<Args> {
                 );
             }
             "--usb" => result.usb = true,
+            "--no-vcam" => result.no_vcam = true,
+            "--install-vcam" => result.install_vcam = true,
+            "--uninstall-vcam" => result.uninstall_vcam = true,
             // Compatibilidad con comandos antiguos; ahora el QR se genera al iniciar.
             "--pair" => {}
             "--help" | "-h" => {
-                println!("Uso: Camzu [--port 52183] [--token <64 hex>] [--host <IP LAN>] [--usb]");
+                println!(
+                    "Uso: Camzu [--port 52183] [--token <64 hex>] [--host <IP LAN>] [--usb] [--no-vcam] [--install-vcam] [--uninstall-vcam]"
+                );
                 std::process::exit(0);
             }
             other => bail!("argumento desconocido: {other}"),
@@ -157,57 +170,68 @@ fn main() -> Result<()> {
         );
     }
 
-    let (core_frames_tx, mut core_frames_rx) = tokio::sync::mpsc::channel::<Frame>(1);
-    let (core_events_tx, mut core_events_rx) = tokio::sync::mpsc::channel::<ServerEvent>(16);
-    let (ui_frames_tx, ui_frames_rx) = mpsc::channel::<Frame>();
-    let (ui_events_tx, ui_events_rx) = mpsc::channel::<ServerEvent>();
+    #[cfg(windows)]
+    let mut vcam = WindowsVirtualCamera::default();
 
-    thread::spawn(move || {
-        while let Some(frame) = core_frames_rx.blocking_recv() {
-            if ui_frames_tx.send(frame).is_err() {
-                break;
-            }
+    #[cfg(windows)]
+    if args.install_vcam {
+        WindowsVirtualCamera::install().context("no se pudo instalar la cámara virtual")?;
+        info!("cámara virtual instalada: ejecuta Camzu sin --install-vcam");
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    if args.install_vcam {
+        bail!("--install-vcam solo tiene efecto en Windows");
+    }
+
+    #[cfg(windows)]
+    if args.uninstall_vcam {
+        return vcam.unregister();
+    }
+    #[cfg(not(windows))]
+    if args.uninstall_vcam {
+        bail!("--uninstall-vcam solo tiene efecto en Windows");
+    }
+
+    // La cámara virtual se registra al arrancar para que exista antes de que
+    // llegue el primer VideoConfig (si no, nunca habría un viewer). Fallos de
+    // permiso o de versión de Windows degradan a preview sin cámara virtual.
+    #[cfg(windows)]
+    if !args.no_vcam {
+        vcam.register();
+    }
+
+    let viewers: Arc<dyn Fn() -> u32 + Send + Sync> = {
+        #[cfg(windows)]
+        {
+            Arc::new(WindowsVirtualCamera::viewers)
         }
-    });
-    thread::spawn(move || {
-        while let Some(event) = core_events_rx.blocking_recv() {
-            if ui_events_tx.send(event).is_err() {
-                break;
-            }
+        #[cfg(not(windows))]
+        {
+            Arc::new(|| 0u32)
         }
-    });
+    };
 
     let server = Server::new(ServerConfig {
         bind_addr: address,
         token,
         device_name: "Camzu Desktop".into(),
     });
-    let handle = server.handle();
-    thread::spawn(move || {
-        let runtime = match tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-        {
-            Ok(rt) => rt,
-            Err(err) => {
-                warn!("no se pudo iniciar el runtime de tokio: {err}");
-                return;
-            }
-        };
-        if let Err(err) = runtime.block_on(server.run(core_frames_tx, core_events_tx)) {
-            warn!("el servidor terminó: {err:#}");
-        }
-    });
+    #[cfg(windows)]
+    let server = if args.no_vcam {
+        server
+    } else {
+        server.with_vcam(Box::new(vcam))
+    };
 
     ui::run(
-        ui_frames_rx,
-        ui_events_rx,
+        server,
         ui::UiContext {
             host: host.to_string(),
             port: args.port,
-            handle,
             rotate_token: !token_explicit,
             usb: args.usb,
+            viewers,
         },
     )
 }
