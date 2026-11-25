@@ -65,6 +65,33 @@ adb reverse tcp:52183 tcp:52183
 
 Arranca el desktop con `--usb` y muestra el QR (el `host` será `127.0.0.1`). El tráfico va por el cable. Si ya habías emparejado por WiFi, escanear el QR del modo USB crea una sesión nueva.
 
+**Modo recomendado para largas sesiones:** por USB el teléfono se carga mientras transmite. Requiere depuración USB; algunos fabricantes matan `adb` al bloquear la pantalla, así que conviene probarlo en el dispositivo concreto.
+
+El ajuste **«Pantalla apagada»** muestra un overlay negro con brillo 0 (doble toque para salir); el servicio mantiene un `PARTIAL_WAKE_LOCK` y un `WifiLock` para que la sesión sobreviva. En pantallas LCD el backlight sigue encendido: el ahorro real se mide con `dumpsys batterystats`. El botón **«Pausar»** del desktop libera cámara y encoder del teléfono sin cerrar la sesión; el LED se apaga y la reconexión es inmediata al pulsar **«Reanudar»**. Ver más detalles y mediciones en `docs/BENCHMARKS.md`.
+
+### Cámara virtual en Windows (Windows 11 22000+)
+
+**Instalación única (administrador):** ejecuta `Camzu.exe --install-vcam` desde una terminal elevada, o `./scripts/install-vcam.ps1` (se eleva solo, reinicia FrameServer y comprueba el registro). Copia `camzu_vcam_source.dll` a `%ProgramData%\Camzu` y registra su CLSID en `HKLM`. Es obligatorio: FrameServer y Frame Server Monitor cargan la DLL con cuentas `Local Service`/`Local System` y no ven un registro `HKCU` ni una DLL dentro del perfil de usuario. Sin este paso `MFCreateVirtualCamera` existe pero `Start` devuelve `E_NOINTERFACE` y la cámara no aparece.
+
+La DLL se compila con el CRT estático (`.cargo/config.toml`, `-C target-feature=+crt-static`) para no depender de `vcruntime140.dll` dentro de FrameServer. Al reinstalar la DLL hay que reiniciar el servicio (`net stop FrameServer` + `net start FrameServer`, consola elevada) y abrir Camzu **antes** que la app de vídeo; si no, FrameServer sigue usando la versión anterior cargada en memoria.
+
+Después, al arrancar el desktop se crea el dispositivo **«Camzu Camera»** con `MFCreateVirtualCamera` y se retira al cerrar. La DLL compilada queda junto a `Camzu.exe` en `target/debug` o `target/release`.
+
+Antes de usarla, activa en Windows **Privacidad y seguridad → Cámara → Permitir que las aplicaciones de escritorio accedan a la cámara**. Si el permiso está desactivado o el sistema es anterior a Windows 11, la app sigue funcionando con la preview y registra un aviso en los logs.
+
+```powershell
+cargo build --workspace
+# Una sola vez, como administrador (instala la DLL y reinicia FrameServer):
+./scripts/install-vcam.ps1
+# Equivalente manual, en una terminal elevada:
+.\target\debug\Camzu.exe --install-vcam
+.\target\debug\Camzu.exe --uninstall-vcam   # quita el registro COM y sale
+
+cargo run -p camzu-app -- --no-vcam          # desactiva la cámara virtual
+```
+
+La cámara entrega NV12 1280×720@30 (o la resolución anunciada por el teléfono) y muestra barras de color mientras no haya un teléfono conectado. Aparece en OBS, Zoom, Teams, la app Cámara y el navegador como «Camzu Camera». El panel indica cuántas aplicaciones la están usando; con 0 consumidores y la ventana minimizada el teléfono deja de transmitir. Para comprobar el media source sin abrir OBS: `cargo run -p camzu-vcam-verify`. Para listar las cámaras que ve Media Foundation (debe aparecer «Camzu Camera (Windows Virtual Camera)» mientras la app esté abierta): `cargo run -p camzu-vcam-verify --bin vcam-device-diag`. El detalle técnico está en `docs/PLAN-VCAM-WINDOWS.md`.
+
 ## Compilar la app Android
 
 Abre `android/` con Android Studio (o usa `./gradlew assembleDebug` desde `android/` con `ANDROID_HOME` configurado). El wrapper de Gradle ya está versionado. Incluye cámara, codificador H.264, cliente TCP, escáner QR y reconexión automática.

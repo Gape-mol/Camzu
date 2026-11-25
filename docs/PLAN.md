@@ -52,8 +52,25 @@ Objetivo: elegir "PhoneCam" como webcam en Zoom, OBS o el navegador.
   - Backoff 0.5–15 s con jitter y `resume_token` en memoria (≤ 60 s). Verificado cortando el WiFi: «reanudación sí» y vídeo restablecido en ~6 s.
 
 ## Hito 4: Cámara virtual en Windows
-- [ ] Prototipo con `MFCreateVirtualCamera` (`@vcam`)
-- [ ] Integrarlo en la app detrás de `#[cfg(windows)]` (`@vcam`)
+Diseño detallado y decisión de arquitectura en `docs/PLAN-VCAM-WINDOWS.md`.
+- [x] Base portable en `core`: `VirtualCamera::begin_frame`/`commit_frame` (escritura
+  directa sin `Frame` intermedio), `StreamRequest.vcam_viewers`,
+  `Server::with_vcam` y `should_stream = !manual_pause && (preview || viewers > 0)`.
+  Cubierto por `crates/core/tests/server_e2e.rs` (NV12 directo y sin viewers).
+- [x] `crates/vcam-ipc`: anillo NV12 con seqlock y mapeo de fichero en Windows;
+  `crates/vcam-windows` ya crea el anillo y publica frames (`begin_frame`/`commit_frame`).
+- [x] Prototipo con `MFCreateVirtualCamera` (`@vcam`): DLL COM
+      (`crates/vcam-windows-source`) con `IMFMediaSource`/`IMFMediaStream`,
+      barras NV12 de respaldo y registro del CLSID en `HKLM` con la DLL en
+      `%ProgramData%\Camzu` (FrameServer no ve `HKCU`). Validado en Windows 11 25H2.
+- [x] Integrarlo en la app detrás de `#[cfg(windows)]` (`@vcam`): `register()`
+      al arrancar, contador de viewers compartido, `--no-vcam` y
+      `--uninstall-vcam`. Degradación elegante si falla MF.
+  - La DLL se compila con CRT estático (`.cargo/config.toml`, `+crt-static`) para no
+    depender de `vcruntime140.dll` dentro de FrameServer; `scripts/install-vcam.ps1`
+    instala elevado, reinicia FrameServer y verifica CLSID/DLL.
+  - Comprobado con `vcam-verify` (sample NV12 1280x720) y `vcam-device-diag`
+    («Camzu Camera (Windows Virtual Camera)»).
 - [ ] Probar en Teams, Zoom, OBS y el navegador
 
 ## Hito 5: Micrófono
@@ -64,12 +81,31 @@ Objetivo: elegir "PhoneCam" como webcam en Zoom, OBS o el navegador.
 
 ## Hito 6: Pulido de portafolio
 - [ ] Bandeja del sistema y arranque minimizado (`@ui`)
-- [ ] Panel de métricas: latencia, bitrate, fps (`@ui`)
+- [x] Panel de métricas: latencia, bitrate, fps (`@ui`)
+  - La preview se actualiza solo cuando hay frame y la latencia se calcula con `Ping`/`Pong` + PTS.
 - [ ] Control remoto de cámara: zoom, lente, flash (`@protocol`, `@android`, `@ui`)
 - [ ] Decodificación por hardware (`@rust-core`)
 - [ ] README con GIF, diagrama y decisiones técnicas (`@docs`)
 - [ ] Instaladores y release en GitHub (`@docs`)
 - [ ] Revisión final de todo el código (`@reviewer`)
+
+## Rendimiento (2026-11-23, `docs/plan-rendimiento.md`)
+Trabajo de las fases 1–5 del plan de rendimiento; los números y lo que queda por medir están en
+`docs/BENCHMARKS.md`.
+
+- [x] UI del desktop bajo demanda: sin timer de 16 ms, `UiBridge` latest-wins y estrellas con
+  `animation-tick()` solo en Transmisión y con la ventana visible. El timer de 1 s solo atiende
+  eventos de Windows para la barra de título.
+- [x] `Pause`/`Resume` (`CAP_PAUSE`, ops `0x02`/`0x03`) en protocolo, core, UI y Android; el
+  teléfono libera cámara/encoder sin cerrar la sesión y espera 500 ms el estado inicial.
+- [x] Decodificación en el hilo `camzu-decode`, runtime `current_thread` y sin hilos puente.
+- [x] `Frame` con planos YUV/strides, `preferred_format()`, swscale cacheado y preview ≤ 480×270.
+- [x] Android: pantalla apagada con overlay + locks, `Starfield` estático al transmitir, encoder
+  CBR/prioridad, `CountDownLatch` en vez de `sleep(50)` y escritor prioritario con descarte.
+- [ ] Medir CPU/GPU, batería y latencia con el teléfono de referencia en los seis escenarios.
+  Parcial: CPU y latencia medidos en USB/720p30 debug (`docs/BENCHMARKS.md`);
+  faltan batería, temperatura, GPU, WiFi y 1080p30 en release.
+- [ ] Reducir copias del payload y conectar la cámara virtual para producir salida YUV.
 
 ## Criterios de "hecho" para cualquier tarea
 - Compila y los tests pasan (`cargo fmt`, `cargo clippy`, `cargo test`).
