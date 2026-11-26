@@ -354,3 +354,83 @@ async fn without_viewers_no_yuv_is_produced() {
 
     server_task.abort();
 }
+
+/// «Desconectar» en el PC: el teléfono recibe un `Bye` y la UI recibe
+/// `ClientDisconnected` (antes los cierres limpios no avisaban a la UI).
+#[tokio::test]
+async fn desktop_disconnect_sends_bye_and_notifies_ui() {
+    let token = [0x24u8; TOKEN_LEN];
+    let server = Server::new(ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        token,
+        device_name: "Camzu test".into(),
+    });
+    let handle = server.handle();
+    let (frames_tx, _frames_rx) = mpsc::channel(1);
+    let (events_tx, mut events_rx) = mpsc::channel(16);
+    tokio::spawn(server.run(frames_tx, events_tx));
+
+    let addr = loop {
+        let event = timeout(Duration::from_secs(2), events_rx.recv())
+            .await
+            .expect("timeout esperando Listening")
+            .expect("canal de eventos cerrado");
+        if let ServerEvent::Listening(addr) = event {
+            break addr;
+        }
+    };
+
+    let mut stream = TcpStream::connect(addr).await.expect("conectar");
+    let hello = Message::new(Payload::Hello(Hello {
+        auth_method: 0,
+        token,
+        session_id: 0,
+        min_version: 0,
+        max_version: 0,
+        capabilities: CAP_CONTROL | CAP_RESUME,
+        name: "test".into(),
+    }))
+    .with_seq(0);
+    write_message(&mut stream, &hello).await.expect("Hello");
+    let mut buf = Vec::new();
+    let ack = timeout(Duration::from_secs(2), read_message(&mut stream, &mut buf))
+        .await
+        .expect("timeout HelloAck")
+        .expect("leer HelloAck");
+    assert!(matches!(ack.payload, Payload::HelloAck(ref a) if a.status == ack::OK));
+
+    // Esperar a que la UI vea la conexión antes de desconectar.
+    loop {
+        let event = timeout(Duration::from_secs(2), events_rx.recv())
+            .await
+            .expect("timeout esperando ClientConnected")
+            .expect("canal de eventos cerrado");
+        if matches!(event, ServerEvent::ClientConnected(_)) {
+            break;
+        }
+    }
+
+    handle.disconnect();
+
+    let bye = loop {
+        let msg = timeout(Duration::from_secs(2), read_message(&mut stream, &mut buf))
+            .await
+            .expect("timeout esperando Bye")
+            .expect("leer mensaje");
+        if let Payload::Bye(b) = msg.payload {
+            break b;
+        }
+    };
+    assert_eq!(bye.reason, 0);
+
+    let reason = loop {
+        let event = timeout(Duration::from_secs(2), events_rx.recv())
+            .await
+            .expect("timeout esperando ClientDisconnected")
+            .expect("canal de eventos cerrado");
+        if let ServerEvent::ClientDisconnected { reason } = event {
+            break reason;
+        }
+    };
+    assert!(reason.contains("PC"), "motivo inesperado: {reason}");
+}

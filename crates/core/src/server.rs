@@ -46,6 +46,10 @@ const KEYFRAME_COOLDOWN: Duration = Duration::from_millis(250);
 /// Si tras pedir `Resume` no llega vídeo en este plazo, se reintenta.
 const RESUME_VIDEO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RESUME_RETRIES: u32 = 3;
+/// Con el streaming activo y sin ningún frame en este plazo, se cierra la
+/// conexión: el teléfono puede seguir respondiendo `Ping` con la cámara
+/// bloqueada, y así la UI vuelve a «esperando» y el móvil puede reconectar.
+const VIDEO_STALL_TIMEOUT: Duration = Duration::from_secs(10);
 const LATENCY_INTERVAL: Duration = Duration::from_millis(500);
 const NO_OFFSET: i64 = i64::MIN;
 
@@ -121,6 +125,8 @@ struct Session {
 pub struct ServerHandle {
     token: Arc<Mutex<[u8; TOKEN_LEN]>>,
     stream: watch::Sender<StreamRequest>,
+    /// Contador de peticiones de desconexión; cada conexión lo observa.
+    disconnect: watch::Sender<u64>,
 }
 
 impl ServerHandle {
@@ -172,6 +178,14 @@ impl ServerHandle {
         });
     }
 
+    /// Cierra la conexión del teléfono actual (botón «Desconectar»). Envía un
+    /// `Bye` y olvida la sesión, así que el teléfono tendrá que volver a
+    /// emparejarse con un QR nuevo. Sin teléfono conectado no hace nada.
+    pub fn disconnect(&self) {
+        self.disconnect
+            .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
     pub fn stream_request(&self) -> StreamRequest {
         *self.stream.borrow()
     }
@@ -181,6 +195,7 @@ pub struct Server {
     config: ServerConfig,
     token: Arc<Mutex<[u8; TOKEN_LEN]>>,
     stream: watch::Sender<StreamRequest>,
+    disconnect: watch::Sender<u64>,
     vcam: Option<SharedVirtualCamera>,
 }
 
@@ -188,10 +203,12 @@ impl Server {
     pub fn new(config: ServerConfig) -> Self {
         let token = Arc::new(Mutex::new(config.token));
         let (stream, _) = watch::channel(StreamRequest::default());
+        let (disconnect, _) = watch::channel(0u64);
         Self {
             config,
             token,
             stream,
+            disconnect,
             vcam: None,
         }
     }
@@ -208,6 +225,7 @@ impl Server {
         ServerHandle {
             token: Arc::clone(&self.token),
             stream: self.stream.clone(),
+            disconnect: self.disconnect.clone(),
         }
     }
 
@@ -239,6 +257,7 @@ impl Server {
             let session = Arc::clone(&session);
             let next_session_id = Arc::clone(&next_session_id);
             let stream = self.stream.subscribe();
+            let disconnect = self.disconnect.subscribe();
             let vcam = self.vcam.clone();
             tokio::spawn(async move {
                 if let Err(err) = handle_connection(
@@ -252,6 +271,7 @@ impl Server {
                     frames,
                     events.clone(),
                     stream,
+                    disconnect,
                     vcam,
                 )
                 .await
@@ -295,6 +315,7 @@ async fn handle_connection(
     frames: mpsc::Sender<Frame>,
     events: mpsc::Sender<ServerEvent>,
     mut stream: watch::Receiver<StreamRequest>,
+    mut disconnect: watch::Receiver<u64>,
     vcam: Option<SharedVirtualCamera>,
 ) -> Result<()> {
     socket.set_nodelay(true)?;
@@ -465,10 +486,21 @@ async fn handle_connection(
     let mut signals_alive = true;
     let mut ping_interval = time::interval(PING_INTERVAL);
     ping_interval.tick().await; // el primer tick es inmediato
+    let mut disconnect_alive = true;
+    let mut user_disconnect = false;
+    let mut end_reason = String::from("conexión cerrada");
+    // Último momento con vídeo (o en que se pidió que volviera a haberlo).
+    let mut video_stamp = Instant::now();
 
-    let result = loop {
+    // El bucle va dentro de un bloque async para que cualquier `?` (p. ej. un
+    // error de escritura) salga del bloque y SIEMPRE pase por la limpieza de
+    // abajo. Antes salía de la función con `busy = true`, y el teléfono recibía
+    // «ya hay un teléfono conectado» al intentar reconectar.
+    let result: Result<()> = async {
+    loop {
         if last_activity.elapsed() > IDLE_TIMEOUT {
             send_bye(&mut writer, bye::TIMEOUT, "sin actividad", outgoing_seq).await;
+            end_reason = "el teléfono dejó de responder".into();
             break Ok(());
         }
 
@@ -542,6 +574,7 @@ async fn handle_connection(
                         let is_keyframe = (msg.flags & FLAG_KEYFRAME) != 0;
                         let has_param_sets = (msg.flags & FLAG_PARAM_SETS) != 0;
                         last_video_at = Some(Instant::now());
+                        video_stamp = Instant::now();
 
                         if !has_config {
                             send_bye(&mut writer, bye::PROTOCOL_ERROR, "frame sin VideoConfig", outgoing_seq).await;
@@ -637,6 +670,7 @@ async fn handle_connection(
                     }
                     Payload::Bye(b) => {
                         info!("el teléfono se despidió: {} ({})", b.msg, b.reason);
+                        end_reason = "el teléfono se desconectó".into();
                         break Ok(());
                     }
                     Payload::HelloAck(_) => {
@@ -654,6 +688,13 @@ async fn handle_connection(
                 .with_seq(outgoing_seq);
                 outgoing_seq = outgoing_seq.wrapping_add(1);
                 write_message(&mut writer, &ping).await?;
+
+                if sent_streaming != Some(false) && video_stamp.elapsed() > VIDEO_STALL_TIMEOUT {
+                    warn!("sin vídeo desde hace {VIDEO_STALL_TIMEOUT:?}: cerrando la conexión");
+                    send_bye(&mut writer, bye::TIMEOUT, "sin vídeo", outgoing_seq).await;
+                    end_reason = "no llegan frames del teléfono".into();
+                    break Ok(());
+                }
 
                 if let Some((deadline, retries)) = resume_deadline
                     && Instant::now() >= deadline
@@ -683,6 +724,7 @@ async fn handle_connection(
                 sent_streaming = Some(request.streaming);
                 pending_stream = Some((request_id, request.streaming));
                 if request.streaming {
+                    video_stamp = Instant::now();
                     // El teléfono envía un VideoConfig nuevo; mientras tanto el
                     // desfase anterior (de la pausa) no es válido.
                     clock_offset_us.store(NO_OFFSET, Ordering::Relaxed);
@@ -702,6 +744,17 @@ async fn handle_connection(
                     })
                     .await;
             }
+            changed = disconnect.changed(), if disconnect_alive => {
+                if changed.is_err() {
+                    disconnect_alive = false;
+                    continue;
+                }
+                info!("desconexión pedida desde el PC");
+                send_bye(&mut writer, bye::NORMAL, "desconectado desde el PC", outgoing_seq).await;
+                user_disconnect = true;
+                end_reason = "desconectado desde el PC".into();
+                break Ok(());
+            }
             signal = signal_rx.recv(), if signals_alive => {
                 match signal {
                     Some(DecodeSignal::NeedKeyframe) => {
@@ -713,16 +766,30 @@ async fn handle_connection(
             }
         }
         let _ = video_since_resume;
-    };
+    }
+    }
+    .await;
 
-    // 5. Cierre y liberación de sesión.
+    // 5. Cierre y liberación de sesión (también tras un error de red).
     queue.stop();
     busy.store(false, Ordering::Release);
-    *session.lock().await = Some(Session {
-        id: session_id,
-        resume_token,
-        disconnected_at: Instant::now(),
-    });
+    *session.lock().await = if user_disconnect {
+        // «Desconectar» olvida la sesión: no se puede reanudar sin QR nuevo.
+        None
+    } else {
+        Some(Session {
+            id: session_id,
+            resume_token,
+            disconnected_at: Instant::now(),
+        })
+    };
+    if result.is_ok() {
+        // Los cierres limpios (Bye, timeout, desconexión manual) también
+        // tienen que llegar a la UI; los errores los notifica `run`.
+        let _ = events
+            .send(ServerEvent::ClientDisconnected { reason: end_reason })
+            .await;
+    }
     result
 }
 
