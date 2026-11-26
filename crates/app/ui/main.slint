@@ -1,24 +1,30 @@
 // Camzu · interfaz de escritorio
-// Medidas tomadas del Figma (Desktop / Inicio · Transmisión · Ajustes).
-// Las coordenadas de cada página están en el sistema de la ventana de 1000x640
-// (igual que en Figma): `canvas` desplaza el origen para que se puedan copiar tal cual.
+// Medidas tomadas del Figma (Desktop / Inicio · Inicio USB · Transmisión · Ajustes).
+// Las coordenadas de cada página están en el sistema de la ventana (igual que en Figma):
+// `canvas` desplaza el origen para que se puedan copiar tal cual.
 
-global Palette {
+// Paleta con tema. `theme`: 0 Teal · 1 Cherry · 2 Lemon. `mascot`: 0 Crema · 1 Plata · 2 Café.
+// Los nombres teal / teal-dark / teal-soft / app son el color principal del tema activo.
+export global Palette {
+    in-out property <int> theme: 0;
+    in-out property <int> mascot: 0;
+
     out property <color> ink: #1f2b3d;
     out property <color> ink-soft: #4e6b7a;
-    out property <color> app: #ddf6f2;
     out property <color> surface: #ffffff;
-    out property <color> teal: #39c5bb;
-    out property <color> teal-dark: #14867f;
-    out property <color> teal-soft: #c3ede7;
-    out property <color> pink: #ff5e81;
+    out property <color> app: root.theme == 1 ? #fdebef : root.theme == 2 ? #fff8dc : #ddf6f2;
+    out property <color> teal: root.theme == 1 ? #d8405f : root.theme == 2 ? #ffd84a : #39c5bb;
+    out property <color> teal-dark: root.theme == 1 ? #9b2342 : root.theme == 2 ? #a8660a : #14867f;
+    out property <color> teal-soft: root.theme == 1 ? #f9d6de : root.theme == 2 ? #fff1b5 : #c3ede7;
+    // Texto sobre elementos rellenos con el color principal.
+    out property <color> on-primary: root.theme == 1 ? #ffffff : #1f2b3d;
+    out property <color> pink: #ff7eb6;
     out property <color> pink-light: #ffd3e6;
-    out property <color> yellow: #ffd84d;
+    out property <color> yellow: #ffe27a;
     out property <color> lavender: #c9b8ff;
+    out property <color> danger: #ff5c7a;
     out property <color> night: #1e2939;
 }
-
-// ---------- texto ----------
 
 // ---------- cajas pixel-art: borde interior + sombra dura ----------
 // El borde se dibuja dentro de la caja (no recorta ni desplaza a los hijos);
@@ -35,7 +41,7 @@ component Box inherits Rectangle {
         width: 100%;
         height: 100%;
         background: Palette.ink;
-        visible: !root.pressed;
+        visible: !root.pressed && root.sh > 0px;
     }
     Rectangle {
         x: root.pressed ? root.sh : 0px;
@@ -51,22 +57,27 @@ component Box inherits Rectangle {
 component Chip inherits Rectangle {
     in property <string> text;
     in property <color> fill: Palette.yellow;
-    width: lbl.preferred-width + 28px;
-    height: 31px;
+    in property <bool> small: false;
+    width: lbl.preferred-width + (root.small ? 18px : 28px);
+    height: root.small ? 22px : 31px;
     background: root.fill;
     border-width: 2px;
     border-color: Palette.ink;
-    lbl := Text { font-family: "Silkscreen"; vertical-alignment: center; color: Palette.ink;
-        x: 14px;
+    lbl := Text {
+        font-family: "Silkscreen";
+        vertical-alignment: center;
+        color: root.fill == Palette.teal ? Palette.on-primary : Palette.ink;
+        x: root.small ? 9px : 14px;
         height: 100%;
         text: root.text;
-        font-size: 12px;
+        font-size: root.small ? 9px : 12px;
     }
 }
 
 component PixelButton inherits Rectangle {
     in property <string> text;
     in property <color> fill: Palette.teal;
+    in property <length> font-size: 20px;
     callback clicked();
     height: 54px;
     Box {
@@ -74,13 +85,16 @@ component PixelButton inherits Rectangle {
         sh: 4px;
         pressed: ta.pressed;
     }
-    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink;
+    Text {
+        font-family: "Pixelify Sans";
+        vertical-alignment: center;
+        color: root.fill == Palette.teal ? Palette.on-primary : Palette.ink;
         x: ta.pressed ? 4px : 0px;
         y: ta.pressed ? 4px : 0px;
         width: 100%;
         height: 100%;
         text: root.text;
-        font-size: 20px;
+        font-size: root.font-size;
         font-weight: 700;
         horizontal-alignment: center;
     }
@@ -114,6 +128,134 @@ component Toggle inherits Rectangle {
     }
 }
 
+// Marca de verificación pixel-art: cuadrícula de 5x4 celdas de lado `u`.
+component Check inherits Rectangle {
+    in property <color> tint: Palette.ink;
+    in property <length> u: 2px;
+    width: 5 * root.u;
+    height: 4 * root.u;
+    Rectangle { x: 4 * root.u; y: 0px; width: root.u; height: root.u; background: root.tint; }
+    Rectangle { x: 3 * root.u; y: root.u; width: root.u; height: root.u; background: root.tint; }
+    Rectangle { x: 0px; y: 2 * root.u; width: root.u; height: root.u; background: root.tint; }
+    Rectangle { x: 2 * root.u; y: 2 * root.u; width: root.u; height: root.u; background: root.tint; }
+    Rectangle { x: root.u; y: 3 * root.u; width: root.u; height: root.u; background: root.tint; }
+}
+
+component Checkbox inherits Rectangle {
+    in-out property <bool> checked: false;
+    callback toggled(bool);
+    width: 28px;
+    height: 28px;
+    background: root.checked ? Palette.teal : Palette.surface;
+    border-width: 3px;
+    border-color: Palette.ink;
+    if root.checked: Check {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        u: 3px;
+        tint: Palette.on-primary;
+    }
+    TouchArea {
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+// Selector desplegable (Figma: Selector 150x36 + lista de opciones de 35 px).
+component Selector inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> selected: 0;
+    in property <bool> enabled: true;
+    callback picked(int);
+    width: 150px;
+    height: 36px;
+
+    Rectangle {
+        x: 2px;
+        y: 2px;
+        width: 100%;
+        height: 100%;
+        background: Palette.ink;
+        visible: root.enabled;
+    }
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: root.enabled ? Palette.surface : Palette.teal-soft;
+        border-width: 2px;
+        border-color: Palette.ink;
+        Text {
+            x: 14px;
+            width: parent.width - 40px;
+            height: 100%;
+            vertical-alignment: center;
+            font-family: "Silkscreen";
+            font-size: 13px;
+            color: root.enabled ? Palette.ink : Palette.ink-soft;
+            text: !root.enabled ? "- - -"
+                : (root.selected >= 0 && root.selected < root.options.length) ? root.options[root.selected] : "";
+        }
+        // Flecha pixel-art de 10x6
+        Rectangle { x: 126px; y: 15px; width: 10px; height: 2px; background: Palette.ink; }
+        Rectangle { x: 128px; y: 17px; width: 6px; height: 2px; background: Palette.ink; }
+        Rectangle { x: 130px; y: 19px; width: 2px; height: 2px; background: Palette.ink; }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        clicked => { popup.show(); }
+    }
+
+    popup := PopupWindow {
+        x: -10px;
+        y: root.height + 4px;
+        width: 164px;
+        height: root.options.length * 35px + 10px;
+        Rectangle {
+            x: 4px;
+            y: 4px;
+            width: 160px;
+            height: root.options.length * 35px + 6px;
+            background: Palette.ink;
+        }
+        Rectangle {
+            width: 160px;
+            height: root.options.length * 35px + 6px;
+            background: Palette.surface;
+            border-width: 3px;
+            border-color: Palette.ink;
+            for opt[i] in root.options: Rectangle {
+                x: 3px;
+                y: 3px + i * 35px;
+                width: 154px;
+                height: 35px;
+                background: i == root.selected ? Palette.teal : transparent;
+                Text {
+                    x: 12px;
+                    height: 100%;
+                    vertical-alignment: center;
+                    font-family: "Silkscreen";
+                    font-size: 13px;
+                    color: i == root.selected ? Palette.on-primary : Palette.ink;
+                    text: opt;
+                }
+                if i == root.selected: Check {
+                    x: 132px;
+                    y: 14px;
+                    tint: Palette.on-primary;
+                }
+                TouchArea {
+                    clicked => {
+                        root.selected = i;
+                        root.picked(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
 component SegOpt inherits Rectangle {
     in property <string> text;
     in property <bool> selected;
@@ -121,7 +263,10 @@ component SegOpt inherits Rectangle {
     callback clicked();
     preferred-width: Math.max(root.min-w, lbl.preferred-width + 34px);
     background: root.selected ? Palette.teal : Palette.surface;
-    lbl := Text { font-family: "Silkscreen"; vertical-alignment: center; color: Palette.ink;
+    lbl := Text {
+        font-family: "Silkscreen";
+        vertical-alignment: center;
+        color: root.selected ? Palette.on-primary : Palette.ink;
         width: 100%;
         height: 100%;
         text: root.text;
@@ -154,6 +299,53 @@ component Segmented inherits Rectangle {
             clicked => { root.picked(i); }
         }
     }
+}
+
+// Opción de Tema / Mascota: muestra con tira inferior más oscura + nombre.
+component ChoiceOpt inherits Rectangle {
+    in property <string> text;
+    in property <color> swatch;
+    in property <color> swatch-dark;
+    in property <bool> selected;
+    callback clicked();
+    width: 12px + 22px + 8px + lbl.preferred-width + 12px;
+    height: 42px;
+    Box {
+        fill: root.selected ? Palette.pink-light : Palette.surface;
+        sh: root.selected ? 3px : 0px;
+        bw: 3px;
+    }
+    Rectangle {
+        x: 12px;
+        y: 10px;
+        width: 22px;
+        height: 22px;
+        background: root.swatch;
+        Rectangle {
+            x: 0px;
+            y: 14px;
+            width: 22px;
+            height: 8px;
+            background: root.swatch-dark;
+        }
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            border-width: 2px;
+            border-color: Palette.ink;
+        }
+    }
+    lbl := Text {
+        x: 42px;
+        height: 100%;
+        vertical-alignment: center;
+        font-family: "Pixelify Sans";
+        font-size: 16px;
+        font-weight: 500;
+        color: Palette.ink;
+        text: root.text;
+    }
+    TouchArea { clicked => { root.clicked(); } }
 }
 
 component VolumeSlider inherits Rectangle {
@@ -235,6 +427,8 @@ component NavItem inherits Rectangle {
     in property <length> icon-w: 33px;
     in property <string> label;
     in property <bool> active;
+    // Cuadrito rojo «en vivo» (solo en Transmisión mientras hay teléfono).
+    in property <bool> live: false;
     callback clicked();
     width: 180px;
     height: 53px;
@@ -258,13 +452,25 @@ component NavItem inherits Rectangle {
         source: root.icon;
         image-rendering: pixelated;
     }
-    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink;
+    Text {
+        font-family: "Pixelify Sans";
+        vertical-alignment: center;
+        color: Palette.ink;
         x: (root.active ? 17px : 14px) + root.icon-w + 12px;
         y: root.active ? 16px : 13px;
         height: 22px;
         text: root.label;
         font-size: 18px;
         font-weight: 700;
+    }
+    if root.live: Rectangle {
+        x: 158px;
+        y: 6px;
+        width: 10px;
+        height: 10px;
+        background: Palette.danger;
+        border-width: 2px;
+        border-color: Palette.ink;
     }
     TouchArea { clicked => { root.clicked(); } }
 }
@@ -308,12 +514,54 @@ component CardTitle inherits Rectangle {
     Text { x: root.icon-w + 10px; height: 26px; width: 200px; vertical-alignment: center; font-family: "Pixelify Sans"; color: Palette.ink; text: root.text; font-size: 22px; font-weight: 700; }
 }
 
+// Etiqueta de fila de ajustes (Pixelify Sans Medium 18).
+component RowLabel inherits Text {
+    font-family: "Pixelify Sans";
+    font-size: 18px;
+    font-weight: 500;
+    color: Palette.ink;
+    height: 22px;
+    vertical-alignment: center;
+}
+
+// Número de paso de «Cómo conectar».
+component StepNum inherits Rectangle {
+    in property <string> text;
+    in property <color> fill: Palette.teal;
+    width: 30px;
+    height: 30px;
+    background: root.fill;
+    border-width: 2px;
+    border-color: Palette.ink;
+    Text {
+        font-family: "Silkscreen";
+        vertical-alignment: center;
+        color: root.fill == Palette.teal ? Palette.on-primary : Palette.ink;
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        font-size: 12px;
+        font-weight: 700;
+        horizontal-alignment: center;
+    }
+}
+
+component StepText inherits Text {
+    font-family: "Pixelify Sans";
+    vertical-alignment: center;
+    color: Palette.ink;
+    height: 20px;
+    font-size: 17px;
+}
+
 export component App inherits Window {
     no-frame: true;
     title: "Camzu";
     icon: @image-url("../assets/icons/camzu-256.png");
-    width: 1000px;
-    height: 640px;
+    preferred-width: 1000px;
+    preferred-height: 640px;
+    min-width: 760px;
+    min-height: 560px;
     background: transparent;
 
     in property <string> status-text: "Esperando conexión";
@@ -344,11 +592,14 @@ export component App inherits Window {
     // Estado del driver de cámara virtual (lo rellena el backend cuando exista la comprobación).
     in property <bool> vcam-installed: true;
     in-out property <int> page: 0;
+    property <bool> usb-mode: root.connection-mode == "USB";
 
-    // Ajustes (por ahora solo estado de interfaz; se conectarán al core más adelante).
+    // Ajustes (por ahora solo estado de interfaz salvo tema y mascota, que se guardan).
     in-out property <int> res-index: 1;
     in-out property <int> fps-index: 1;
     in-out property <int> lens-index: 0;
+    in-out property <int> bitrate-index: 0;
+    in-out property <bool> advanced: false;
     in-out property <bool> mic-on: true;
     in-out property <float> volume: 0.7;
     in-out property <bool> autostart: false;
@@ -360,6 +611,22 @@ export component App inherits Window {
     callback close-window();
     callback page-changed(int);
     callback pause-toggled();
+    // «Desconectar» de Transmisión: el servidor cierra la sesión con el teléfono.
+    callback disconnect();
+    callback theme-changed(int);
+    callback mascot-changed(int);
+    callback reset-pairing();
+
+    // Al conectar se pasa de Inicio a Transmisión; al desconectar, de vuelta a Inicio.
+    changed connected => {
+        if (root.connected && root.page == 0) {
+            root.page = 1;
+            root.page-changed(1);
+        } else if (!root.connected && root.page == 1) {
+            root.page = 0;
+            root.page-changed(0);
+        }
+    }
 
     // Fondo redondeado de la ventana: la tinta hace de borde exterior.
     Rectangle {
@@ -382,22 +649,20 @@ export component App inherits Window {
             Text { font-family: "Pixelify Sans"; vertical-alignment: center; x: 20px; y: 20px; width: 190px; height: 36px; text: "Camzu"; font-size: 30px; font-weight: 700; color: Palette.teal-dark; }
             Text { font-family: "Silkscreen"; vertical-alignment: center; x: 20px; y: 58px; height: 13px; text: "TU CEL = TU WEBCAM"; font-size: 10px; color: Palette.ink-soft; }
 
+            // Primer elemento: Inicio sin teléfono, Transmisión con teléfono.
             NavItem {
                 x: 20px; y: 103px;
-                icon: @image-url("../assets/paw.png");
-                label: "Inicio";
-                active: root.page == 0;
-                clicked => { root.page = 0; root.page-changed(0); }
+                icon: root.connected ? @image-url("../assets/camera.png") : @image-url("../assets/paw.png");
+                label: root.connected ? "Transmisión" : "Inicio";
+                live: root.connected;
+                active: root.page == (root.connected ? 1 : 0);
+                clicked => {
+                    root.page = root.connected ? 1 : 0;
+                    root.page-changed(root.page);
+                }
             }
             NavItem {
-                x: 20px; y: 161px;
-                icon: @image-url("../assets/camera.png");
-                label: "Transmisión";
-                active: root.page == 1;
-                clicked => { root.page = 1; root.page-changed(1); }
-            }
-            NavItem {
-                x: 20px; y: 219px;
+                x: 20px; y: root.page == 2 ? 158px : 161px;
                 icon: @image-url("../assets/gear.png");
                 icon-w: 27px;
                 label: "Ajustes";
@@ -405,18 +670,15 @@ export component App inherits Window {
                 clicked => { root.page = 2; root.page-changed(2); }
             }
 
-            side-chip := Chip {
-                x: 20px;
-                y: parent.height - 20px - 31px;
-                text: root.connected ? "CONECTADO" : "DESCONECTADO";
-                fill: root.connected ? Palette.teal : Palette.lavender;
-            }
+            // Mascota (solo aquí), anclada abajo.
             Image {
-                x: 20px;
-                y: side-chip.y - 8px - 78px;
-                width: 120px;
-                height: 78px;
-                source: root.connected ? @image-url("../assets/mochi_happy.png") : @image-url("../assets/mochi_sleepy.png");
+                x: 28px;
+                y: parent.height - 204px;
+                width: 160px;
+                height: 180px;
+                source: Palette.mascot == 1 ? @image-url("../assets/mascot_plata.png")
+                    : Palette.mascot == 2 ? @image-url("../assets/mascot_cafe.png")
+                    : @image-url("../assets/mascot_crema.png");
                 image-rendering: pixelated;
             }
         }
@@ -435,7 +697,7 @@ export component App inherits Window {
                 x: -224px + Math.max(0px, (main-area.width - 772px) / 2);
                 y: -44px;
                 width: 1000px;
-                height: 640px;
+                height: 836px;
 
                 // -------------------- INICIO --------------------
                 if root.page == 0: Rectangle {
@@ -444,7 +706,11 @@ export component App inherits Window {
                     Image { x: 946px; y: 132px; width: 36px; height: 32px; source: @image-url("../assets/note.png"); image-rendering: pixelated; }
 
                     Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 256px; y: 76px; width: 460px; height: 43px; text: "¡Conecta tu teléfono!"; font-size: 36px; font-weight: 700; }
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; x: 256px; y: 125px; width: 560px; height: 22px; text: "Escanea el código con la app de Camzu en tu Android."; font-size: 18px; color: Palette.ink-soft; }
+                    Text {
+                        font-family: "Pixelify Sans"; vertical-alignment: center; x: 256px; y: 125px; width: 600px; height: 22px;
+                        text: root.usb-mode ? "Conecta el cable USB y escanea el código con Camzu." : "Escanea el código con la app de Camzu en tu Android.";
+                        font-size: 18px; color: Palette.ink-soft;
+                    }
 
                     // Tarjeta del QR
                     Box { x: 256px; y: 171px; width: 280px; height: 365px; sh: 6px; }
@@ -471,41 +737,79 @@ export component App inherits Window {
 
                     // Cómo conectar
                     Box { x: 560px; y: 171px; width: 404px; height: 192px; sh: 6px; }
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 583px; y: 194px; height: 26px; text: "Cómo conectar"; font-size: 22px; font-weight: 700; }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 583px; y: 194px; height: 26px; text: root.usb-mode ? "Cómo conectar por USB" : "Cómo conectar"; font-size: 22px; font-weight: 700; }
 
-                    Rectangle { x: 583px; y: 230px; width: 30px; height: 30px; background: Palette.teal; border-width: 2px; border-color: Palette.ink;
-                        Text { font-family: "Silkscreen"; vertical-alignment: center; color: Palette.ink; width: 100%; height: 100%; text: "1"; font-size: 12px; font-weight: 700; horizontal-alignment: center; } }
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 625px; y: 235px; height: 20px; text: "Abre Camzu en tu Android"; font-size: 17px; }
+                    StepNum { x: 583px; y: 230px; text: "1"; }
+                    StepText { x: 625px; y: 235px; text: root.usb-mode ? "Activa la depuración USB en tu cel" : "Abre Camzu en tu Android"; }
+                    StepNum { x: 583px; y: 270px; text: "2"; }
+                    StepText { x: 625px; y: 275px; text: root.usb-mode ? "Conecta el cable y acepta el aviso" : "Toca «Escanear QR» y apunta aquí"; }
+                    StepNum { x: 583px; y: 310px; text: "3"; fill: Palette.pink; }
+                    StepText { x: 625px; y: 315px; text: root.usb-mode ? "Toca «Escanear QR» y apunta aquí" : "¡Listo! Elige «Camzu» como cámara"; }
 
-                    Rectangle { x: 583px; y: 270px; width: 30px; height: 30px; background: Palette.teal; border-width: 2px; border-color: Palette.ink;
-                        Text { font-family: "Silkscreen"; vertical-alignment: center; color: Palette.ink; width: 100%; height: 100%; text: "2"; font-size: 12px; font-weight: 700; horizontal-alignment: center; } }
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 625px; y: 275px; height: 20px; text: "Toca «Escanear QR» y apunta aquí"; font-size: 17px; }
-
-                    Rectangle { x: 583px; y: 310px; width: 30px; height: 30px; background: Palette.pink; border-width: 2px; border-color: Palette.ink;
-                        Text { font-family: "Silkscreen"; vertical-alignment: center; color: Palette.ink; width: 100%; height: 100%; text: "3"; font-size: 12px; font-weight: 700; horizontal-alignment: center; } }
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 625px; y: 315px; height: 20px; text: "¡Listo! Elige «Camzu» como cámara"; font-size: 17px; }
-
-                    // Mochi + burbuja
-                    Image {
-                        x: 560px; y: 379px; width: 160px; height: 104px;
-                        source: root.connected ? @image-url("../assets/mochi_happy.png") : @image-url("../assets/mochi_sleepy.png");
-                        image-rendering: pixelated;
+                    // WiFi: burbuja de estado
+                    if !root.usb-mode: Rectangle {
+                        Box { x: 560px; y: 379px; width: 404px; height: 52px; sh: 4px; }
+                        Text {
+                            font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink;
+                            x: 579px; y: 394px; height: 22px;
+                            text: root.connected ? "¡Conectado! " + root.device-name : "Esperando conexión… zzz";
+                            font-size: 18px; font-weight: 500;
+                        }
                     }
-                    Box { x: 732px; y: 394px; width: 232px; height: 74px; sh: 3px; }
-                    Text { font-family: "Pixelify Sans"; color: Palette.ink;
-                        x: 751px; y: 409px; width: 194px; height: 44px;
-                        text: root.connected ? "¡Conectado!\n" + root.device-name : "Esperando conexión…\nzzz";
-                        font-size: 18px;
-                        font-weight: 500;
-                        vertical-alignment: top;
+
+                    // USB: ilustración cel → cable → PC
+                    if root.usb-mode: Rectangle {
+                        Rectangle {
+                            x: 560px; y: 379px; width: 404px; height: 104px;
+                            background: Palette.teal-soft;
+                            border-width: 3px;
+                            border-color: Palette.ink;
+                        }
+                        // Celular 42x72 con carita
+                        Rectangle {
+                            x: 596px; y: 389px; width: 42px; height: 72px;
+                            background: Palette.surface;
+                            border-width: 3px;
+                            border-color: Palette.ink;
+                            Rectangle { x: 14px; y: 7px; width: 10px; height: 2px; background: Palette.ink; }
+                            Rectangle { x: 9px; y: 26px; width: 4px; height: 6px; background: Palette.ink; }
+                            Rectangle { x: 23px; y: 26px; width: 4px; height: 6px; background: Palette.ink; }
+                            Rectangle { x: 14px; y: 40px; width: 8px; height: 2px; background: Palette.pink; }
+                        }
+                        // Cable en zig-zag
+                        for i in 46: Rectangle {
+                            x: 648px + i * 4px;
+                            y: (mod(i, 4) == 1) ? 419px : (mod(i, 4) == 3) ? 427px : 423px;
+                            width: 4px;
+                            height: 4px;
+                            background: Palette.ink;
+                        }
+                        // Monitor 79x52 con mini QR
+                        Rectangle {
+                            x: 849px; y: 393px; width: 79px; height: 52px;
+                            background: Palette.surface;
+                            border-width: 3px;
+                            border-color: Palette.ink;
+                            for q[k] in [1, 1, 0, 1, 0, 1, 0, 1, 1]: Rectangle {
+                                x: 24px + mod(k, 3) * 10px;
+                                y: 10px + floor(k / 3) * 10px;
+                                width: 8px;
+                                height: 8px;
+                                background: q == 1 ? Palette.ink : transparent;
+                            }
+                        }
+                        Rectangle { x: 875px; y: 445px; width: 27px; height: 5px; background: Palette.ink; }
+                        Rectangle { x: 863px; y: 450px; width: 51px; height: 4px; background: Palette.ink; }
+                        Text { font-family: "Silkscreen"; font-size: 9px; color: Palette.ink-soft; x: 596px; y: 466px; width: 42px; height: 11px; text: "TU CEL"; horizontal-alignment: center; vertical-alignment: center; }
+                        Text { font-family: "Silkscreen"; font-size: 9px; color: Palette.ink-soft; x: 849px; y: 462px; width: 79px; height: 11px; text: "TU PC"; horizontal-alignment: center; vertical-alignment: center; }
                     }
 
                     // Modo (solo lectura: se elige al arrancar con --usb)
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 560px; y: 509px; height: 24px; text: "Modo"; font-size: 20px; font-weight: 700; }
+                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 560px; y: root.usb-mode ? 509px : 457px; height: 24px; text: "Modo"; font-size: 20px; font-weight: 700; }
                     Segmented {
-                        x: 626px; y: 499px; height: 44px;
+                        x: 626px; y: root.usb-mode ? 499px : 447px; height: 44px;
                         options: ["WiFi", "USB"];
-                        selected: root.connection-mode == "USB" ? 1 : 0;
+                        selected: root.usb-mode ? 1 : 0;
                         opt-min: 73px;
                     }
                 }
@@ -519,38 +823,40 @@ export component App inherits Window {
                         x: 964px - self.width; y: 77px;
                         text: root.device-name + " · " + root.connection-mode;
                         fill: Palette.teal;
+                        visible: root.connected;
                     }
 
                     // Vista previa
                     Box { x: 256px; y: 133px; width: 444px; height: 250px; bw: 4px; sh: 6px; fill: Palette.night; }
                     if !(root.connected && root.has-frame): Rectangle {
-                                    Star { x: 499px; y: 375px; size: 4px; tint: Palette.pink; phase: 0; animate: root.window-visible; }
-                                    Star { x: 640px; y: 358px; size: 4px; tint: #ffe27a; phase: 1; animate: root.window-visible; }
-                                    Star { x: 356px; y: 188px; size: 4px; tint: Palette.surface; phase: 2; animate: root.window-visible; }
-                                    Star { x: 431px; y: 150px; size: 6px; tint: Palette.teal; phase: 3; animate: root.window-visible; }
-                                    Star { x: 663px; y: 333px; size: 4px; tint: #ffe27a; phase: 4; animate: root.window-visible; }
-                                    Star { x: 532px; y: 260px; size: 6px; tint: #ff9cc5; phase: 5; animate: root.window-visible; }
-                                    Star { x: 296px; y: 332px; size: 4px; tint: Palette.surface; phase: 6; animate: root.window-visible; }
-                                    Star { x: 574px; y: 317px; size: 4px; tint: Palette.teal; phase: 7; animate: root.window-visible; }
-                                    Star { x: 625px; y: 317px; size: 6px; tint: Palette.surface; phase: 8; animate: root.window-visible; }
-                                    Star { x: 331px; y: 298px; size: 4px; tint: Palette.pink; phase: 9; animate: root.window-visible; }
-                                    Star { x: 606px; y: 217px; size: 4px; tint: Palette.pink; phase: 10; animate: root.window-visible; }
-                                    Star { x: 352px; y: 252px; size: 6px; tint: #ffe27a; phase: 11; animate: root.window-visible; }
-                                    Star { x: 394px; y: 340px; size: 4px; tint: Palette.pink; phase: 12; animate: root.window-visible; }
-                                    Star { x: 575px; y: 281px; size: 4px; tint: Palette.pink; phase: 13; animate: root.window-visible; }
-                                    Star { x: 368px; y: 163px; size: 4px; tint: #ffe27a; phase: 14; animate: root.window-visible; }
-                                    Star { x: 462px; y: 212px; size: 4px; tint: #fff6ee; phase: 15; animate: root.window-visible; }
-                                    Star { x: 598px; y: 191px; size: 4px; tint: Palette.teal; phase: 16; animate: root.window-visible; }
-                                    Star { x: 526px; y: 288px; size: 4px; tint: #fff6ee; phase: 17; animate: root.window-visible; }
-                                    Star { x: 473px; y: 235px; size: 6px; tint: #fff6ee; phase: 18; animate: root.window-visible; }
-                                    Star { x: 366px; y: 188px; size: 4px; tint: #ffe27a; phase: 19; animate: root.window-visible; }
-                                    Star { x: 388px; y: 326px; size: 4px; tint: Palette.teal; phase: 20; animate: root.window-visible; }
-                                    Star { x: 424px; y: 263px; size: 6px; tint: #ff9cc5; phase: 21; animate: root.window-visible; }
-                                    Star { x: 629px; y: 209px; size: 4px; tint: Palette.pink; phase: 22; animate: root.window-visible; }
-                                    Star { x: 643px; y: 304px; size: 4px; tint: Palette.teal; phase: 23; animate: root.window-visible; }
+                        Star { x: 499px; y: 375px; size: 4px; tint: Palette.pink; phase: 0; animate: root.window-visible; }
+                        Star { x: 640px; y: 358px; size: 4px; tint: #ffe27a; phase: 1; animate: root.window-visible; }
+                        Star { x: 356px; y: 188px; size: 4px; tint: Palette.surface; phase: 2; animate: root.window-visible; }
+                        Star { x: 431px; y: 150px; size: 6px; tint: Palette.teal; phase: 3; animate: root.window-visible; }
+                        Star { x: 663px; y: 333px; size: 4px; tint: #ffe27a; phase: 4; animate: root.window-visible; }
+                        Star { x: 532px; y: 260px; size: 6px; tint: #ff9cc5; phase: 5; animate: root.window-visible; }
+                        Star { x: 296px; y: 332px; size: 4px; tint: Palette.surface; phase: 6; animate: root.window-visible; }
+                        Star { x: 574px; y: 317px; size: 4px; tint: Palette.teal; phase: 7; animate: root.window-visible; }
+                        Star { x: 625px; y: 317px; size: 6px; tint: Palette.surface; phase: 8; animate: root.window-visible; }
+                        Star { x: 331px; y: 298px; size: 4px; tint: Palette.pink; phase: 9; animate: root.window-visible; }
+                        Star { x: 606px; y: 217px; size: 4px; tint: Palette.pink; phase: 10; animate: root.window-visible; }
+                        Star { x: 352px; y: 252px; size: 6px; tint: #ffe27a; phase: 11; animate: root.window-visible; }
+                        Star { x: 394px; y: 340px; size: 4px; tint: Palette.pink; phase: 12; animate: root.window-visible; }
+                        Star { x: 575px; y: 281px; size: 4px; tint: Palette.pink; phase: 13; animate: root.window-visible; }
+                        Star { x: 368px; y: 163px; size: 4px; tint: #ffe27a; phase: 14; animate: root.window-visible; }
+                        Star { x: 462px; y: 212px; size: 4px; tint: #fff6ee; phase: 15; animate: root.window-visible; }
+                        Star { x: 598px; y: 191px; size: 4px; tint: Palette.teal; phase: 16; animate: root.window-visible; }
+                        Star { x: 526px; y: 288px; size: 4px; tint: #fff6ee; phase: 17; animate: root.window-visible; }
+                        Star { x: 473px; y: 235px; size: 6px; tint: #fff6ee; phase: 18; animate: root.window-visible; }
+                        Star { x: 366px; y: 188px; size: 4px; tint: #ffe27a; phase: 19; animate: root.window-visible; }
+                        Star { x: 388px; y: 326px; size: 4px; tint: Palette.teal; phase: 20; animate: root.window-visible; }
+                        Star { x: 424px; y: 263px; size: 6px; tint: #ff9cc5; phase: 21; animate: root.window-visible; }
+                        Star { x: 629px; y: 209px; size: 4px; tint: Palette.pink; phase: 22; animate: root.window-visible; }
+                        Star { x: 643px; y: 304px; size: 4px; tint: Palette.teal; phase: 23; animate: root.window-visible; }
                         Image {
-                            x: 378px; y: 181px; width: 200px; height: 130px;
-                            source: root.connected ? @image-url("../assets/mochi_idle.png") : @image-url("../assets/mochi_sleepy.png");
+                            x: 429px; y: 182px; width: 99px; height: 81px;
+                            source: @image-url("../assets/camera.png");
+                            colorize: Palette.teal;
                             image-rendering: pixelated;
                         }
                         Text { font-family: "Silkscreen"; vertical-alignment: center;
@@ -583,7 +889,12 @@ export component App inherits Window {
                     }
                     Image { x: 398px; y: 412px; width: 21px; height: 33px; source: @image-url("../assets/mic.png"); image-rendering: pixelated; }
                     Toggle { x: 427px; y: 414px; on: root.mic-on; toggled(v) => { root.mic-on = v; } }
-                    PixelButton { x: 513px; y: 401px; width: 187px; text: "Desconectar"; fill: Palette.pink; }
+                    PixelButton {
+                        x: 513px; y: 401px; width: 187px;
+                        text: "Desconectar";
+                        fill: Palette.danger;
+                        clicked => { root.disconnect(); }
+                    }
 
                     // Métricas
                     Metric {
@@ -612,58 +923,184 @@ export component App inherits Window {
 
                 // -------------------- AJUSTES --------------------
                 if root.page == 2: Rectangle {
-                    Image { x: 888px; y: 60px; width: 80px; height: 52px; source: @image-url("../assets/mochi_happy.png"); image-rendering: pixelated; }
+                    // Alturas de las columnas (Figma: conectado / sin conexión / avanzado).
+                    property <length> video-h: root.connected ? 202px : 230px;
+                    property <length> conn-h: root.advanced ? 295px : 152px;
+                    property <length> left-bottom: 125px + video-h + 16px + 136px;
+                    property <length> right-bottom: 125px + conn-h + 16px + 190px;
+                    property <length> look-y: Math.max(root.advanced ? left-bottom + 16px + 61px : left-bottom, right-bottom) + 16px;
+
                     Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 256px; y: 68px; height: 41px; text: "Ajustes"; font-size: 34px; font-weight: 700; }
 
-                    // Video
-                    Box { x: 256px; y: 125px; width: 344px; height: 214px; sh: 4px; }
-                    CardTitle { x: 275px; y: 144px; icon: @image-url("../assets/camera_s.png"); icon-w: 22px; icon-h: 18px; text: "Video"; }
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 275px; y: 189px; height: 22px; text: "Resolución"; font-size: 18px; font-weight: 500; }
-                    Segmented { x: 581px - self.width; y: 180px; options: ["720p", "1080p"]; selected: root.res-index; picked(i) => { root.res-index = i; } }
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 275px; y: 239px; height: 22px; text: "FPS"; font-size: 18px; font-weight: 500; }
-                    Segmented { x: 581px - self.width; y: 230px; options: ["24", "30", "60"]; selected: root.fps-index; picked(i) => { root.fps-index = i; } }
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 275px; y: 289px; height: 22px; text: "Cámara"; font-size: 18px; font-weight: 500; }
-                    Segmented { x: 581px - self.width; y: 280px; options: ["Trasera", "Frontal"]; selected: root.lens-index; picked(i) => { root.lens-index = i; } }
-
-                    // Audio
-                    Box { x: 256px; y: 355px; width: 344px; height: 136px; sh: 4px; }
-                    CardTitle { x: 275px; y: 374px; icon: @image-url("../assets/mic_s.png"); icon-w: 14px; icon-h: 22px; text: "Audio"; }
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 275px; y: 413px; height: 22px; text: "Micrófono"; font-size: 18px; font-weight: 500; }
-                    Toggle { x: 525px; y: 410px; on: root.mic-on; toggled(v) => { root.mic-on = v; } }
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 275px; y: 449px; height: 22px; text: "Volumen"; font-size: 18px; font-weight: 500; }
-                    VolumeSlider { x: 411px; y: 448px; value <=> root.volume; }
-
-                    // Conexión
-                    Box { x: 620px; y: 125px; width: 344px; height: 160px; sh: 4px; }
-                    CardTitle { x: 639px; y: 144px; icon: @image-url("../assets/wifi.png"); icon-w: 18px; icon-h: 16px; text: "Conexión"; }
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 639px; y: 189px; height: 22px; text: "Modo"; font-size: 18px; font-weight: 500; }
-                    Segmented { x: 945px - self.width; y: 180px; options: ["WiFi", "USB"]; selected: root.connection-mode == "USB" ? 1 : 0; }
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 639px; y: 237px; height: 22px; text: "Puerto"; font-size: 18px; font-weight: 500; }
+                    // ---- Video ----
                     Rectangle {
-                        x: 859px; y: 230px; width: 86px; height: 36px;
-                        background: Palette.teal-soft; border-width: 2px; border-color: Palette.ink;
-                        Text { font-family: "Silkscreen"; vertical-alignment: center; color: Palette.ink; width: 100%; height: 100%; text: root.port; font-size: 14px; font-weight: 700; horizontal-alignment: center; }
+                        x: 256px; y: 125px; width: 344px; height: parent.video-h;
+                        property <length> r0: root.connected ? 55px : 83px;
+                        Box { sh: 4px; }
+                        CardTitle { x: 19px; y: 19px; icon: @image-url("../assets/camera_s.png"); icon-w: 22px; icon-h: 18px; text: "Video"; }
+                        Chip {
+                            x: 325px - self.width; y: 21px; small: true;
+                            text: root.connected ? root.device-name : "BLOQUEADO";
+                            fill: root.connected ? Palette.teal : Palette.lavender;
+                        }
+                        if !root.connected: Text {
+                            font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink-soft;
+                            x: 19px; y: 55px; width: 306px; height: 18px;
+                            text: "Conecta tu cel para ver sus opciones";
+                            font-size: 15px;
+                        }
+                        RowLabel { x: 19px; y: parent.r0 + 7px; text: "Resolución"; }
+                        Selector {
+                            x: 175px; y: parent.r0;
+                            enabled: root.connected;
+                            options: ["3840x2160", "1920x1080", "1280x720", "640x480"];
+                            selected <=> root.res-index;
+                        }
+                        RowLabel { x: 19px; y: parent.r0 + 53px; text: "FPS"; }
+                        Selector {
+                            x: 175px; y: parent.r0 + 46px;
+                            enabled: root.connected;
+                            options: ["24", "30", "60"];
+                            selected <=> root.fps-index;
+                        }
+                        RowLabel { x: 19px; y: parent.r0 + 99px; text: "Cámara"; }
+                        Selector {
+                            x: 175px; y: parent.r0 + 92px;
+                            enabled: root.connected;
+                            options: ["Trasera", "Frontal"];
+                            selected <=> root.lens-index;
+                        }
                     }
 
-                    // General
-                    Box { x: 620px; y: 301px; width: 344px; height: 190px; sh: 4px; }
-                    CardTitle { x: 639px; y: 320px; icon: @image-url("../assets/gear_s.png"); icon-w: 18px; icon-h: 18px; text: "General"; }
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 639px; y: 359px; height: 22px; text: "Iniciar con el sistema"; font-size: 18px; font-weight: 500; }
-                    Toggle { x: 889px; y: 356px; on: root.autostart; toggled(v) => { root.autostart = v; } }
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 639px; y: 397px; height: 22px; text: "Minimizar a la bandeja"; font-size: 18px; font-weight: 500; }
-                    Toggle { x: 889px; y: 394px; on: root.to-tray; toggled(v) => { root.to-tray = v; } }
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 639px; y: 441px; height: 22px; text: "Idioma"; font-size: 18px; font-weight: 500; }
-                    Segmented { x: 945px - self.width; y: 432px; options: ["ES", "EN"]; selected: root.lang-index; picked(i) => { root.lang-index = i; } }
+                    // ---- Audio ----
+                    Rectangle {
+                        x: 256px; y: 125px + parent.video-h + 16px; width: 344px; height: 136px;
+                        Box { sh: 4px; }
+                        CardTitle { x: 19px; y: 19px; icon: @image-url("../assets/mic_s.png"); icon-w: 14px; icon-h: 22px; text: "Audio"; }
+                        RowLabel { x: 19px; y: 58px; text: "Micrófono"; }
+                        Toggle { x: 269px; y: 55px; on: root.mic-on; toggled(v) => { root.mic-on = v; } }
+                        RowLabel { x: 19px; y: 94px; text: "Volumen"; }
+                        VolumeSlider { x: 155px; y: 93px; value <=> root.volume; }
+                    }
 
-                    // Cámara virtual
-                    Box { x: 256px; y: 507px; width: 708px; height: 74px; sh: 4px; fill: Palette.pink-light; }
-                    Image { x: 275px; y: 531px; width: 33px; height: 27px; source: @image-url("../assets/camera.png"); image-rendering: pixelated; }
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 320px; y: 522px; height: 24px; text: "Camzu Camera"; font-size: 20px; font-weight: 700; }
-                    Text { font-family: "Pixelify Sans"; vertical-alignment: center; x: 320px; y: 548px; height: 18px; text: "Aparece como webcam en Zoom, Meet, OBS y Teams."; font-size: 15px; color: Palette.ink-soft; }
-                    Chip {
-                        x: 945px - self.width; y: 529px;
-                        text: root.vcam-installed ? "INSTALADA" : "NO INSTALADA";
-                        fill: root.vcam-installed ? Palette.teal : Palette.yellow;
+                    // ---- Cámara virtual (compacta, solo con opciones avanzadas) ----
+                    if root.advanced: Rectangle {
+                        x: 256px; y: parent.left-bottom + 16px; width: 344px; height: 61px;
+                        Box { sh: 4px; fill: Palette.pink-light; }
+                        Image { x: 19px; y: 17px; width: 33px; height: 27px; source: @image-url("../assets/camera.png"); image-rendering: pixelated; }
+                        Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 64px; y: 18px; height: 24px; text: "Camzu Camera"; font-size: 20px; font-weight: 700; }
+                        Chip {
+                            x: 325px - self.width; y: 15px;
+                            text: root.vcam-installed ? "INSTALADA" : "NO INSTALADA";
+                            fill: root.vcam-installed ? Palette.teal : Palette.yellow;
+                        }
+                    }
+
+                    // ---- Conexión ----
+                    Rectangle {
+                        x: 620px; y: 125px; width: 344px; height: parent.conn-h;
+                        Box { sh: 4px; }
+                        CardTitle { x: 19px; y: 19px; icon: @image-url("../assets/wifi.png"); icon-w: 18px; icon-h: 16px; text: "Conexión"; }
+                        RowLabel { x: 19px; y: 64px; text: "Modo"; }
+                        Segmented { x: 325px - self.width; y: 55px; options: ["WiFi", "USB"]; selected: root.connection-mode == "USB" ? 1 : 0; }
+                        if root.advanced: Rectangle {
+                            RowLabel { x: 19px; y: 112px; text: "Puerto"; }
+                            Rectangle {
+                                x: 239px; y: 105px; width: 86px; height: 36px;
+                                background: Palette.teal-soft; border-width: 2px; border-color: Palette.ink;
+                                Text { font-family: "Silkscreen"; vertical-alignment: center; color: Palette.ink; width: 100%; height: 100%; text: root.port; font-size: 16px; font-weight: 700; horizontal-alignment: center; }
+                            }
+                        }
+                        RowLabel { x: 19px; y: root.advanced ? 154px : 108px; text: "Opciones avanzadas"; font-weight: 400; }
+                        Checkbox { x: 297px; y: root.advanced ? 151px : 105px; checked <=> root.advanced; }
+                        if root.advanced: Rectangle {
+                            RowLabel { x: 19px; y: 196px; text: "Bitrate"; }
+                            Selector {
+                                x: 175px; y: 189px;
+                                options: ["Auto", "2 Mbps", "4 Mbps", "8 Mbps", "12 Mbps"];
+                                selected <=> root.bitrate-index;
+                            }
+                            PixelButton {
+                                x: 19px; y: 235px; width: 306px; height: 41px;
+                                text: "Reiniciar emparejamiento";
+                                fill: Palette.pink-light;
+                                font-size: 16px;
+                                clicked => { root.reset-pairing(); }
+                            }
+                        }
+                    }
+
+                    // ---- General ----
+                    Rectangle {
+                        x: 620px; y: 125px + parent.conn-h + 16px; width: 344px; height: 190px;
+                        Box { sh: 4px; }
+                        CardTitle { x: 19px; y: 19px; icon: @image-url("../assets/gear_s.png"); icon-w: 18px; icon-h: 18px; text: "General"; }
+                        RowLabel { x: 19px; y: 58px; text: "Iniciar con el sistema"; }
+                        Toggle { x: 269px; y: 55px; on: root.autostart; toggled(v) => { root.autostart = v; } }
+                        RowLabel { x: 19px; y: 96px; text: "Minimizar a la bandeja"; }
+                        Toggle { x: 269px; y: 93px; on: root.to-tray; toggled(v) => { root.to-tray = v; } }
+                        RowLabel { x: 19px; y: 140px; text: "Idioma"; }
+                        Segmented { x: 325px - self.width; y: 131px; options: ["ES", "EN"]; selected: root.lang-index; picked(i) => { root.lang-index = i; } }
+                    }
+
+                    // ---- Apariencia ----
+                    Rectangle {
+                        x: 256px; y: parent.look-y; width: 708px; height: 158px;
+                        Box { sh: 4px; }
+                        // Icono de paleta: 4 cuadros
+                        Rectangle { x: 22px; y: 26px; width: 8px; height: 8px; background: Palette.teal; }
+                        Rectangle { x: 32px; y: 26px; width: 8px; height: 8px; background: #ff9cc5; }
+                        Rectangle { x: 22px; y: 36px; width: 8px; height: 8px; background: #ffe27a; }
+                        Rectangle { x: 32px; y: 36px; width: 8px; height: 8px; background: Palette.lavender; }
+                        Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 50px; y: 22px; height: 26px; text: "Apariencia"; font-size: 22px; font-weight: 700; }
+
+                        Text { font-family: "Silkscreen"; vertical-alignment: center; color: Palette.ink-soft; x: 22px; y: 64px; height: 14px; text: "TEMA"; font-size: 11px; }
+                        t0 := ChoiceOpt {
+                            x: 22px; y: 94px; text: "Teal"; swatch: #39c5bb; swatch-dark: #14867f;
+                            selected: Palette.theme == 0;
+                            clicked => { Palette.theme = 0; root.theme-changed(0); }
+                        }
+                        t1 := ChoiceOpt {
+                            x: t0.x + t0.width + 8px; y: 94px; text: "Cherry"; swatch: #d8405f; swatch-dark: #9b2342;
+                            selected: Palette.theme == 1;
+                            clicked => { Palette.theme = 1; root.theme-changed(1); }
+                        }
+                        t2 := ChoiceOpt {
+                            x: t1.x + t1.width + 8px; y: 94px; text: "Lemon"; swatch: #ffd84a; swatch-dark: #a8660a;
+                            selected: Palette.theme == 2;
+                            clicked => { Palette.theme = 2; root.theme-changed(2); }
+                        }
+
+                        Text { font-family: "Silkscreen"; vertical-alignment: center; color: Palette.ink-soft; x: 354px; y: 64px; height: 14px; text: "MASCOTA"; font-size: 11px; }
+                        m0 := ChoiceOpt {
+                            x: 354px; y: 94px; text: "Crema"; swatch: #fff6ee; swatch-dark: #ebd9c3;
+                            selected: Palette.mascot == 0;
+                            clicked => { Palette.mascot = 0; root.mascot-changed(0); }
+                        }
+                        m1 := ChoiceOpt {
+                            x: m0.x + m0.width + 8px; y: 94px; text: "Plata"; swatch: #dce0ea; swatch-dark: #b9c0d2;
+                            selected: Palette.mascot == 1;
+                            clicked => { Palette.mascot = 1; root.mascot-changed(1); }
+                        }
+                        m2 := ChoiceOpt {
+                            x: m1.x + m1.width + 8px; y: 94px; text: "Café"; swatch: #a9714b; swatch-dark: #86532f;
+                            selected: Palette.mascot == 2;
+                            clicked => { Palette.mascot = 2; root.mascot-changed(2); }
+                        }
+                    }
+
+                    // ---- Cámara virtual (ancha, sin opciones avanzadas) ----
+                    if !root.advanced: Rectangle {
+                        x: 256px; y: parent.look-y + 158px + 16px; width: 708px; height: 74px;
+                        Box { sh: 4px; fill: Palette.pink-light; }
+                        Image { x: 19px; y: 24px; width: 33px; height: 27px; source: @image-url("../assets/camera.png"); image-rendering: pixelated; }
+                        Text { font-family: "Pixelify Sans"; vertical-alignment: center; color: Palette.ink; x: 64px; y: 15px; height: 24px; text: "Camzu Camera"; font-size: 20px; font-weight: 700; }
+                        Text { font-family: "Pixelify Sans"; vertical-alignment: center; x: 64px; y: 41px; height: 18px; text: "Aparece como webcam en Zoom, Meet, OBS y Teams."; font-size: 15px; color: Palette.ink-soft; }
+                        Chip {
+                            x: 689px - self.width; y: 22px;
+                            text: root.vcam-installed ? "INSTALADA" : "NO INSTALADA";
+                            fill: root.vcam-installed ? Palette.teal : Palette.yellow;
+                        }
                     }
                 }
             }

@@ -489,6 +489,26 @@ fn present_frame(app: &App, frame: Frame) {
     app.set_has_frame(true);
 }
 
+/// Alto de la ventana según la página: Ajustes es más alta (Figma: 1000x836; resto 1000x640).
+/// No toca el tamaño si la ventana está maximizada.
+fn resize_for_page(app: &App, page: i32) {
+    if let Some(hwnd) = hwnd_of(app.window()) {
+        // SAFETY: solo consulta el estado de un HWND válido.
+        if unsafe { IsZoomed(hwnd) } != 0 {
+            return;
+        }
+    }
+    let height = if page == 2 { 836.0 } else { 640.0 };
+    let size = app.window().size();
+    let scale = app.window().scale_factor();
+    let width = size.width as f32 / scale;
+    if (size.height as f32 / scale - height).abs() < 0.5 {
+        return;
+    }
+    app.window()
+        .set_size(slint::LogicalSize::new(width, height));
+}
+
 /// Corre el event loop en el hilo llamador (debe ser el hilo principal).
 pub fn run(server: Server, ctx: UiContext) -> Result<()> {
     let app = App::new()?;
@@ -546,7 +566,41 @@ pub fn run(server: Server, ctx: UiContext) -> Result<()> {
         ctx.rotate_token,
     );
     let page_bridge = Arc::clone(&bridge);
-    app.on_page_changed(move |page| page_bridge.set_page(page));
+    let page_ui = app.as_weak();
+    app.on_page_changed(move |page| {
+        page_bridge.set_page(page);
+        if let Some(ui) = page_ui.upgrade() {
+            resize_for_page(&ui, page);
+        }
+    });
+
+    // «Desconectar»: el servidor cierra la sesión con el teléfono (Bye) y la olvida;
+    // la app avisa por `ClientDisconnected` y la UI vuelve a Inicio con un QR nuevo.
+    let disconnect_handle = handle.clone();
+    app.on_disconnect(move || disconnect_handle.disconnect());
+
+    // Tema y mascota: se aplican al instante (Palette) y se guardan para la próxima vez.
+    let saved = crate::settings::load();
+    app.global::<Palette>().set_theme(saved.theme);
+    app.global::<Palette>().set_mascot(saved.mascot);
+    let theme_ui = app.as_weak();
+    app.on_theme_changed(move |theme| {
+        if let Some(ui) = theme_ui.upgrade() {
+            crate::settings::save(crate::settings::Settings {
+                theme,
+                mascot: ui.global::<Palette>().get_mascot(),
+            });
+        }
+    });
+    let mascot_ui = app.as_weak();
+    app.on_mascot_changed(move |mascot| {
+        if let Some(ui) = mascot_ui.upgrade() {
+            crate::settings::save(crate::settings::Settings {
+                theme: ui.global::<Palette>().get_theme(),
+                mascot,
+            });
+        }
+    });
 
     let pause_bridge = Arc::clone(&bridge);
     let pause_ui = app.as_weak();

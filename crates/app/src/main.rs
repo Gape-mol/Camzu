@@ -1,4 +1,5 @@
 mod qr;
+mod settings;
 mod ui;
 
 use std::{
