@@ -20,6 +20,7 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -44,6 +46,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -56,6 +64,8 @@ import com.camzu.app.data.Protocol
 import com.camzu.app.data.SettingsStore
 import com.camzu.app.ui.CamzuColors
 import com.camzu.app.ui.CamzuTheme
+import com.camzu.app.ui.CamzuThemeState
+import com.camzu.app.ui.StepNumber
 import com.camzu.app.ui.Chip
 import com.camzu.app.ui.NavEntry
 import com.camzu.app.ui.PixText
@@ -99,6 +109,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CamzuThemeState.load(this)
 
         notificationsGranted.value = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(
@@ -157,6 +168,8 @@ private fun CamzuApp(
     // Se incrementa al cambiar ajustes para reenlazar la vista previa de la cámara.
     var settingsVersion by remember { mutableStateOf(0) }
     var pendingUsb by remember { mutableStateOf(false) }
+    // Pantalla «Conectar por USB» (instrucciones + ilustración) dentro de Inicio.
+    var usbMode by remember { mutableStateOf(false) }
 
     fun startStream(hostValue: String, portValue: Int, tokenValue: ByteArray) {
         StreamService.start(context, hostValue.trim(), portValue, tokenValue)
@@ -186,19 +199,30 @@ private fun CamzuApp(
     Column(modifier = Modifier.fillMaxSize().background(CamzuColors.App).systemBarsPadding()) {
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (page) {
-                PAGE_HOME -> HomePage(
-                    cameraGranted = cameraGranted,
-                    streaming = streaming,
-                    onRequestPermission = onRequestPermission,
-                    onScan = {
-                        pendingUsb = false
-                        scanLauncher.launch(Intent(context, QrScannerActivity::class.java))
-                    },
-                    onScanUsb = {
-                        pendingUsb = true
-                        scanLauncher.launch(Intent(context, QrScannerActivity::class.java))
-                    },
-                )
+                PAGE_HOME -> if (usbMode) {
+                    UsbPage(
+                        streaming = streaming,
+                        onScan = {
+                            pendingUsb = true
+                            scanLauncher.launch(Intent(context, QrScannerActivity::class.java))
+                        },
+                        onUseWifi = {
+                            usbMode = false
+                            pendingUsb = false
+                        },
+                    )
+                } else {
+                    HomePage(
+                        cameraGranted = cameraGranted,
+                        streaming = streaming,
+                        onRequestPermission = onRequestPermission,
+                        onScan = {
+                            pendingUsb = false
+                            scanLauncher.launch(Intent(context, QrScannerActivity::class.java))
+                        },
+                        onScanUsb = { usbMode = true },
+                    )
+                }
                 PAGE_CAMERA -> CameraPage(
                     cameraGranted = cameraGranted,
                     streaming = streaming,
@@ -217,6 +241,7 @@ private fun CamzuApp(
                 )
                 else -> SettingsPage(
                     version = appVersion,
+                    controlledByPc = streaming,
                     onChanged = { settingsVersion++ },
                     onLanguageChanged = { (context as? Activity)?.recreate() },
                 )
@@ -233,6 +258,13 @@ private fun CamzuApp(
     }
 }
 
+/** Icono de app del tema activo (el gato con la laptop), usado como ilustración de Inicio. */
+private fun heroIcon(): Int = when (CamzuThemeState.index) {
+    1 -> R.drawable.app_icon_cherry
+    2 -> R.drawable.app_icon_lemon
+    else -> R.drawable.app_icon_teal
+}
+
 @Composable
 private fun HomePage(
     cameraGranted: Boolean,
@@ -242,7 +274,7 @@ private fun HomePage(
     onScanUsb: () -> Unit,
 ) {
     Column(
-        modifier = Modifier.fillMaxSize().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 16.dp),
+        modifier = Modifier.fillMaxSize().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -261,36 +293,32 @@ private fun HomePage(
                 .padding(end = 6.dp, bottom = 6.dp)
                 .pixelBox(shadow = 6.dp),
         ) {
-            Sprite(R.drawable.heart, 36.dp, 32.dp, Modifier.align(Alignment.TopStart).padding(12.dp))
-            Sprite(R.drawable.note, 36.dp, 32.dp, Modifier.align(Alignment.TopEnd).padding(12.dp))
             Column(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Box {
-                    Sprite(
-                        if (streaming) R.drawable.mochi_happy else R.drawable.mochi_sleepy,
-                        208.dp,
-                        135.dp,
-                    )
-                    Sprite(R.drawable.star, 28.dp, 24.dp, Modifier.align(Alignment.CenterEnd))
-                }
-                Spacer(Modifier.height(20.dp))
+                Sprite(heroIcon(), 160.dp, 160.dp)
+                Spacer(Modifier.height(12.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(CamzuColors.TealSoft)
+                        .padding(horizontal = 12.dp)
+                        .background(CamzuColors.App)
                         .border(3.dp, CamzuColors.Ink)
                         .padding(vertical = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    PixText("¡Hola! Conéctame a tu PC", size = 18.sp, weight = FontWeight.Medium)
+                    PixText(
+                        if (streaming) "¡Conectado a tu PC!" else "¡Hola! Conéctame a tu PC",
+                        size = 20.sp,
+                        weight = FontWeight.Medium,
+                    )
                 }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
                 PixText(
                     "Usa tu cel como webcam y micrófono",
-                    size = 14.sp,
+                    size = 16.sp,
                     color = CamzuColors.Soft,
                     align = TextAlign.Center,
                 )
@@ -322,8 +350,121 @@ private fun HomePage(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Sprite(R.drawable.wifi, 24.dp, 21.dp)
-            PixText("Usa la misma red WiFi que tu PC", size = 14.sp)
+            Sprite(R.drawable.wifi, 27.dp, 24.dp)
+            PixText("Usa la misma red WiFi que tu PC", size = 16.sp, weight = FontWeight.Medium)
+        }
+    }
+}
+
+/** Dibuja una caja con borde interior (mismo criterio que los bordes del Figma). */
+private fun DrawScope.pixelRect(
+    x: Float, y: Float, w: Float, h: Float,
+    fill: Color, border: Color = Color.Unspecified, borderWidth: Float = 0f,
+) {
+    if (borderWidth > 0f) {
+        drawRect(border, Offset(x, y), Size(w, h))
+        drawRect(fill, Offset(x + borderWidth, y + borderWidth), Size(w - 2 * borderWidth, h - 2 * borderWidth))
+    } else {
+        drawRect(fill, Offset(x, y), Size(w, h))
+    }
+}
+
+/** Ilustración cel → cable → PC (302x150 dp). */
+@Composable
+private fun UsbIllustration() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(150.dp)
+            .background(CamzuColors.TealSoft)
+            .border(3.dp, CamzuColors.Ink),
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val d = 1.dp.toPx()
+            val ink = CamzuColors.Ink
+            // Coordenadas del Figma relativas al recuadro de 302x150 (borde incluido).
+            val ox = 0f
+            val oy = 0f
+            fun box(x: Int, y: Int, w: Int, h: Int, fill: Color, bw: Int = 0) =
+                pixelRect(ox + x * d, oy + y * d, w * d, h * d, fill, ink, bw * d)
+            // Teléfono
+            box(28, 23, 54, 92, CamzuColors.Surface, 3)
+            box(34, 35, 42, 66, CamzuColors.Teal)
+            box(53, 27, 4, 4, ink)
+            // Monitor
+            box(177, 30, 101, 66, CamzuColors.Surface, 3)
+            box(183, 36, 89, 54, CamzuColors.Night)
+            box(224, 96, 8, 8, ink)
+            box(212, 104, 32, 4, ink)
+            // Cable en zig-zag
+            val ys = intArrayOf(67, 67, 63, 63, 67, 67, 71, 71, 67, 67, 63, 63, 67, 67, 71, 71, 67, 67, 67)
+            ys.forEachIndexed { index, y -> box(92 + index * 4, y, 4, 4, ink) }
+            // Conectores amarillos
+            box(82, 62, 10, 14, CamzuColors.Yellow, 2)
+            box(167, 62, 10, 14, CamzuColors.Yellow, 2)
+        }
+        SilkText("TU CEL", size = 9.sp, color = CamzuColors.Soft, modifier = Modifier.offset(38.dp, 121.dp))
+        SilkText("TU PC", size = 9.sp, color = CamzuColors.Soft, modifier = Modifier.offset(212.dp, 112.dp))
+    }
+}
+
+@Composable
+private fun UsbPage(
+    streaming: Boolean,
+    onScan: () -> Unit,
+    onUseWifi: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(androidx.compose.foundation.rememberScrollState())
+            .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            PixText("Camzu", size = 32.sp, weight = FontWeight.Bold, color = CamzuColors.TealDark)
+            Spacer(Modifier.weight(1f))
+            Chip(
+                if (streaming) "USB · CONECTADO" else "USB · ESPERANDO",
+                if (streaming) CamzuColors.Teal else CamzuColors.Lavender,
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = 6.dp, bottom = 6.dp)
+                .pixelBox(shadow = 6.dp)
+                .padding(17.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            UsbIllustration()
+            PixText("Conecta el cable USB", size = 22.sp, weight = FontWeight.Bold)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                listOf(
+                    "Activa la depuración USB en tu cel",
+                    "Conecta el cable y acepta el aviso",
+                    "Toca «Escanear QR» y apunta al PC",
+                ).forEachIndexed { index, text ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        StepNumber("${index + 1}", if (index == 2) CamzuColors.Danger else CamzuColors.Teal)
+                        PixText(text, size = 15.sp)
+                    }
+                }
+            }
+        }
+
+        PixelButton("Escanear QR", onClick = onScan, fill = CamzuColors.Teal, modifier = Modifier.fillMaxWidth().padding(end = 4.dp))
+        PixelButton("Usar WiFi", onClick = onUseWifi, fill = CamzuColors.Surface, modifier = Modifier.fillMaxWidth().padding(end = 4.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = 4.dp, bottom = 4.dp)
+                .pixelBox(fill = CamzuColors.PinkLight, shadow = 4.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            PixText("Acepta «Depuración USB» en el aviso", size = 16.sp, weight = FontWeight.Medium)
         }
     }
 }
@@ -435,10 +576,11 @@ private fun CameraPage(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Sprite(R.drawable.mochi_idle, 208.dp, 135.dp)
+                    Sprite(R.drawable.camera, 99.dp, 81.dp, tint = CamzuColors.Teal)
                     PixText(
                         if (streaming) "Tu cámara está en el aire" else "Toca Iniciar para transmitir",
-                        size = 16.sp,
+                        size = 20.sp,
+                        weight = FontWeight.Medium,
                         color = CamzuColors.Surface,
                         modifier = Modifier.padding(top = 16.dp),
                         align = TextAlign.Center,
@@ -447,13 +589,13 @@ private fun CameraPage(
             }
 
             Column(
-                modifier = Modifier.align(Alignment.TopEnd).padding(top = 14.dp, end = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = 66.dp, end = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SideButton(onClick = {
                     zoomIndex = (zoomIndex + 1) % 3
                     cameraHolder.value?.cameraControl?.setZoomRatio(listOf(1f, 2f, 3f)[zoomIndex])
-                }) { SilkText("${zoomIndex + 1}X", size = 12.sp, bold = true) }
+                }) { SilkText("${zoomIndex + 1}X", size = 14.sp, bold = true) }
                 SideButton(onClick = {
                     torchOn = !torchOn
                     cameraHolder.value?.cameraControl?.enableTorch(torchOn)
@@ -469,7 +611,7 @@ private fun CameraPage(
             PixelButton(
                 text = if (streaming) "Detener" else "Iniciar",
                 onClick = if (streaming) onStop else onStart,
-                fill = if (streaming) CamzuColors.Pink else CamzuColors.Teal,
+                fill = if (streaming) CamzuColors.Danger else CamzuColors.Teal,
                 enabled = streaming || canStream,
                 modifier = Modifier.weight(1f),
                 height = 55.dp,
@@ -492,15 +634,16 @@ private fun CameraPage(
             repeat(5) { index ->
                 Sprite(
                     if (index < battery) R.drawable.heart else R.drawable.empty_heart,
-                    22.dp,
-                    19.dp,
+                    18.dp,
+                    16.dp,
+                    Modifier.padding(end = 6.dp),
                 )
             }
             PixText(
                 "Puedes apagar la pantalla, sigue transmitiendo",
-                size = 13.sp,
+                size = 14.sp,
                 color = CamzuColors.TealSoft,
-                modifier = Modifier.padding(start = 8.dp),
+                modifier = Modifier.padding(start = 2.dp),
             )
         }
     }
@@ -510,7 +653,7 @@ private fun CameraPage(
 private fun SideButton(onClick: () -> Unit, content: @Composable () -> Unit) {
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(46.dp)
             .background(CamzuColors.Surface)
             .border(3.dp, CamzuColors.Ink)
             .clickable(onClick = onClick),

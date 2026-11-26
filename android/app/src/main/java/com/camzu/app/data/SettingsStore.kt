@@ -10,6 +10,7 @@ object SettingsStore {
     private const val FPS = "fps"
     private const val CAMERA = "camera"
     private const val LANGUAGE = "language"
+    private const val THEME = "theme"
 
     @Volatile
     var appliedLanguage: String? = null
@@ -56,6 +57,13 @@ object SettingsStore {
 
     fun saveLanguage(context: Context, value: String) {
         prefs(context).edit().putString(LANGUAGE, value).apply()
+    }
+
+    /** Tema de color: 0 Teal · 1 Cherry · 2 Lemon. */
+    fun theme(context: Context): Int = prefs(context).getInt(THEME, 0)
+
+    fun saveTheme(context: Context, value: Int) {
+        prefs(context).edit().putInt(THEME, value).apply()
     }
 
     /** Devuelve un contexto con el locale elegido por el usuario. */

@@ -13,6 +13,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,8 +46,10 @@ import androidx.compose.ui.window.Dialog
 import com.camzu.app.data.SettingsStore
 import com.camzu.app.ui.CamzuColors
 import com.camzu.app.ui.CamzuTheme
+import com.camzu.app.ui.CamzuThemeState
 import com.camzu.app.ui.ChipButton
 import com.camzu.app.ui.PixText
+import com.camzu.app.ui.SilkText
 import com.camzu.app.ui.PixelButton
 import com.camzu.app.ui.Pixelify
 import com.camzu.app.ui.Sprite
@@ -67,6 +70,7 @@ class QrScannerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CamzuThemeState.load(this)
 
         barcodeView = BarcodeView(this).apply {
             decoderFactory = DefaultDecoderFactory(listOf(BarcodeFormat.QR_CODE))
@@ -137,13 +141,13 @@ private fun ScannerScreen(
 
         Column(modifier = Modifier.fillMaxSize().systemBarsPadding().padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                PixText("Escanea el QR", size = 26.sp, weight = FontWeight.Bold, color = CamzuColors.Surface)
+                PixText("Escanea el QR", size = 30.sp, weight = FontWeight.Bold, color = CamzuColors.Surface)
                 Spacer(Modifier.weight(1f))
                 ChipButton("CANCELAR", CamzuColors.PinkLight, onClick = onCancel)
             }
             PixText(
                 "Apunta al código que aparece en tu PC",
-                size = 16.sp,
+                size = 17.sp,
                 color = CamzuColors.Teal,
                 modifier = Modifier.padding(top = 8.dp),
             )
@@ -181,15 +185,7 @@ private fun ScannerScreen(
                     },
             )
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Sprite(R.drawable.mochi_happy, 88.dp, 57.dp)
-                Box(
-                    modifier = Modifier
-                        .padding(start = 10.dp)
-                        .background(CamzuColors.Surface)
-                        .border(3.dp, CamzuColors.Ink)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                ) { PixText("¡Casi!", size = 16.sp, weight = FontWeight.Medium) }
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.weight(1f))
                 ChipButton("LINTERNA", CamzuColors.Yellow, onClick = {
                     torch = !torch
@@ -207,36 +203,77 @@ private fun ScannerScreen(
         }
 
         if (showManual) {
+            val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
             Dialog(onDismissRequest = { showManual = false }) {
                 Column(
                     modifier = Modifier
                         .padding(end = 6.dp, bottom = 6.dp)
-                        .pixelBox(shadow = 6.dp)
-                        .padding(20.dp),
+                        .pixelBox(shadow = 6.dp, borderColor = CamzuColors.Teal)
+                        .padding(23.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    PixText("Ingresar código", size = 22.sp, weight = FontWeight.Bold)
-                    PixText("Pega el enlace camzu://pair?… de tu PC", size = 14.sp, color = CamzuColors.Soft)
-                    BasicTextField(
-                        value = code,
-                        onValueChange = { code = it },
-                        singleLine = true,
-                        textStyle = TextStyle(fontFamily = Pixelify, fontSize = 16.sp, color = CamzuColors.Ink),
-                        cursorBrush = SolidColor(CamzuColors.Ink),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(CamzuColors.TealSoft)
-                            .border(2.dp, CamzuColors.Ink)
-                            .padding(12.dp),
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PixText("Ingresar código", size = 22.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .background(CamzuColors.PinkLight)
+                                .border(2.dp, CamzuColors.Ink)
+                                .clickable { showManual = false },
+                            contentAlignment = Alignment.Center,
+                        ) { SilkText("X", size = 14.sp, bold = true) }
+                    }
+                    PixText(
+                        "Pega el enlace de emparejamiento que aparece bajo el QR en tu PC.",
+                        size = 14.sp,
+                        color = CamzuColors.Soft,
                     )
+                    SilkText("ENLACE DE EMPAREJAMIENTO", size = 11.sp, color = CamzuColors.Soft)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .background(CamzuColors.TealSoft)
+                                .border(3.dp, CamzuColors.Ink)
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            BasicTextField(
+                                value = code,
+                                onValueChange = { code = it },
+                                singleLine = true,
+                                textStyle = TextStyle(fontFamily = Pixelify, fontSize = 15.sp, color = CamzuColors.Ink),
+                                cursorBrush = SolidColor(CamzuColors.Ink),
+                                modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { inner ->
+                                    Box {
+                                        if (code.isEmpty()) {
+                                            PixText("camzu://pair?v=1&host=…", size = 15.sp, color = CamzuColors.Soft)
+                                        }
+                                        inner()
+                                    }
+                                },
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .height(48.dp)
+                                .background(CamzuColors.Yellow)
+                                .border(2.dp, CamzuColors.Ink)
+                                .clickable { clipboard.getText()?.text?.let { code = it.trim() } }
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) { SilkText("PEGAR", size = 12.sp) }
+                    }
+                    PixText("Debe empezar con camzu://pair", size = 13.sp, color = CamzuColors.Soft)
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         PixelButton(
                             "Cancelar",
                             onClick = { showManual = false },
                             fill = CamzuColors.Surface,
                             modifier = Modifier.weight(1f),
-                            height = 48.dp,
-                            textSize = 16.sp,
+                            height = 54.dp,
                         )
                         PixelButton(
                             "Aceptar",
@@ -246,8 +283,7 @@ private fun ScannerScreen(
                             },
                             fill = CamzuColors.Teal,
                             modifier = Modifier.weight(1f),
-                            height = 48.dp,
-                            textSize = 16.sp,
+                            height = 54.dp,
                         )
                     }
                 }

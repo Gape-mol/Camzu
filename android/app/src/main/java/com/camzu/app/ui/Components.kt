@@ -7,7 +7,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
@@ -20,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -111,17 +115,20 @@ fun Sprite(
     )
 }
 
+/** Texto de un elemento relleno con `fill`: blanco en Cherry si el relleno es el color principal. */
+private fun textOn(fill: Color): Color = if (fill == CamzuColors.Teal) CamzuColors.OnPrimary else CamzuColors.Ink
+
 @Composable
-fun Chip(text: String, fill: Color, modifier: Modifier = Modifier) {
+fun Chip(text: String, fill: Color, modifier: Modifier = Modifier, small: Boolean = false) {
     Box(
         modifier = modifier
-            .height(31.dp)
+            .height(if (small) 22.dp else 31.dp)
             .background(fill)
             .border(2.dp, CamzuColors.Ink)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = if (small) 9.dp else 12.dp),
         contentAlignment = Alignment.Center,
     ) {
-        SilkText(text, size = 12.sp)
+        SilkText(text, size = if (small) 9.sp else 12.sp, color = textOn(fill))
     }
 }
 
@@ -150,7 +157,7 @@ fun PixelButton(
             text,
             size = textSize,
             weight = FontWeight.Bold,
-            color = if (enabled) CamzuColors.Ink else CamzuColors.Soft,
+            color = if (enabled) textOn(fill) else CamzuColors.Soft,
         )
     }
 }
@@ -167,7 +174,7 @@ fun ChipButton(text: String, fill: Color, onClick: () -> Unit, modifier: Modifie
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
-        SilkText(text, size = 12.sp)
+        SilkText(text, size = 12.sp, color = textOn(fill))
     }
 }
 
@@ -191,33 +198,100 @@ fun PixelToggle(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: 
     }
 }
 
-/** Selector segmentado: la opción activa va en verde azulado. */
+/** Selector segmentado: la opción activa va en el color principal del tema. */
 @Composable
 fun <T> Segmented(
     options: List<Pair<T, String>>,
     selected: T,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     Row(
         modifier = modifier
             .background(CamzuColors.Surface)
-            .border(3.dp, CamzuColors.Ink)
+            .border(3.dp, if (enabled) CamzuColors.Ink else CamzuColors.Teal)
             .padding(3.dp),
         horizontalArrangement = Arrangement.Start,
     ) {
         options.forEach { (value, label) ->
+            val isSelected = value == selected
             Box(
                 modifier = Modifier
-                    .height(32.dp)
-                    .background(if (value == selected) CamzuColors.Teal else CamzuColors.Surface)
-                    .clickable { onSelect(value) }
+                    .height(34.dp)
+                    .background(
+                        when {
+                            !isSelected -> CamzuColors.Surface
+                            enabled -> CamzuColors.Teal
+                            else -> CamzuColors.TealSoft
+                        },
+                    )
+                    .clickable(enabled = enabled) { onSelect(value) }
                     .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                PixText(label, size = 16.sp, weight = FontWeight.Bold)
+                PixText(
+                    label,
+                    size = 16.sp,
+                    weight = FontWeight.Bold,
+                    color = if (isSelected && enabled) CamzuColors.OnPrimary else CamzuColors.Ink,
+                    modifier = Modifier.alpha(if (enabled) 1f else 0.45f),
+                )
             }
         }
+    }
+}
+
+/** Flecha hacia abajo pixel-art de 10x6. */
+@Composable
+fun ChevronDown(modifier: Modifier = Modifier, color: Color = CamzuColors.Ink) {
+    Canvas(modifier.size(10.dp, 6.dp)) {
+        val unit = 2.dp.toPx()
+        drawRect(color, Offset(0f, 0f), androidx.compose.ui.geometry.Size(5 * unit, unit))
+        drawRect(color, Offset(unit, unit), androidx.compose.ui.geometry.Size(3 * unit, unit))
+        drawRect(color, Offset(2 * unit, 2 * unit), androidx.compose.ui.geometry.Size(unit, unit))
+    }
+}
+
+/** Selector desplegable (Resolución, FPS): caja de 40 dp con valor y flecha; abre una hoja inferior. */
+@Composable
+fun PixelSelector(
+    value: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    Row(
+        modifier = modifier
+            .height(40.dp)
+            .background(if (enabled) CamzuColors.Surface else CamzuColors.TealSoft)
+            .border(3.dp, if (enabled) CamzuColors.Ink else CamzuColors.Teal)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        PixText(
+            value,
+            size = 16.sp,
+            weight = FontWeight.Bold,
+            modifier = Modifier.weight(1f, fill = false).alpha(if (enabled) 1f else 0.45f),
+        )
+        ChevronDown(Modifier.alpha(if (enabled) 1f else 0.45f))
+    }
+}
+
+/** Número de paso (26 dp): relleno principal o rojo en el último paso. */
+@Composable
+fun StepNumber(text: String, fill: Color, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(26.dp)
+            .background(fill)
+            .border(2.dp, CamzuColors.Ink),
+        contentAlignment = Alignment.Center,
+    ) {
+        SilkText(text, size = 11.sp, bold = true, color = textOn(fill))
     }
 }
 
@@ -240,14 +314,14 @@ fun PixelNavBar(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(72.dp)
+                    .height(71.dp)
                     .background(if (active) CamzuColors.PinkLight else CamzuColors.Surface)
                     .clickable { onSelect(index) },
                 contentAlignment = Alignment.Center,
             ) {
                 androidx.compose.foundation.layout.Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Sprite(icon, iconWidth, 27.dp)
-                    SilkText(label, size = 9.sp, bold = true, modifier = Modifier.padding(top = 6.dp))
+                    SilkText(label, size = 11.sp, bold = true, modifier = Modifier.padding(top = 5.dp))
                 }
             }
         }
