@@ -109,8 +109,10 @@ Trabajo de las fases 1–5 del plan de rendimiento; los números y lo que queda 
 
 ## Hito 7 (propuesto): desconexión coordinada, icono por tema y ajustes remotos
 Diseño detallado en `docs/PLAN-CONTROL-REMOTO.md`. Hacer una parte a la vez, en este orden:
-- [ ] A. Desconexión coordinada: `Bye` desde el móvil, `Bye` al cerrar la ventana del PC y
+- [x] A. Desconexión coordinada: `Bye` desde el móvil, `Bye` al cerrar la ventana del PC y
       distinción entre cierre terminal (sin reconexión, QR nuevo) y corte temporal (con `resume`).
+      Implementado y cubierto por 3 tests e2e; falta repetir la prueba manual con el teléfono
+      (estaba desconectado al terminar).
 - [ ] B. Icono de launcher de Android por tema (Teal/Cherry/Lemon) con `activity-alias`.
 - [ ] C. Cambios de resolución/fps/cámara/bitrate desde Ajustes: mostrar lo aplicado en
       Transmisión y enviarlo al móvil vía `Control` (`SetVideoConfig`, `SetLens`).

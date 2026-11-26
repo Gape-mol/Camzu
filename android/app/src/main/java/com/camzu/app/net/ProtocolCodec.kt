@@ -94,6 +94,15 @@ object ProtocolCodec {
         return frame(Protocol.TYPE_BYE, 0, seq, nowUs(), payload.array())
     }
 
+    /** Devuelve (reason, mensaje) de un `Bye` recibido. */
+    fun byeFields(payload: ByteArray): Pair<Byte, String>? {
+        if (payload.size < 4) return null
+        val reason = payload[0]
+        val length = ByteBuffer.wrap(payload, 2, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt()
+        if (length < 0 || 4 + length > payload.size) return null
+        return reason to String(payload, 4, length, Charsets.UTF_8)
+    }
+
     fun parseHeader(data: ByteArray): Header? {
         if (data.size < Protocol.HEADER_LEN) return null
         if (data[0] != Protocol.MAGIC_0 || data[1] != Protocol.MAGIC_1) return null

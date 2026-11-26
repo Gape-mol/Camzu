@@ -36,4 +36,21 @@ object Protocol {
     const val CONTROL_REQUEST_KEYFRAME: Byte = 0x01
     const val CONTROL_PAUSE: Byte = 0x02
     const val CONTROL_RESUME: Byte = 0x03
+
+    /** Motivos de `Bye` (§12.2 del protocolo). */
+    const val BYE_NORMAL: Byte = 0
+    const val BYE_APP_QUIT: Byte = 1
+    const val BYE_TIMEOUT: Byte = 2
+    const val BYE_PROTOCOL_ERROR: Byte = 3
+    const val BYE_UNKNOWN_TYPE: Byte = 4
+    const val BYE_PAYLOAD_TOO_LARGE: Byte = 5
+    const val BYE_AUTH_FAILED: Byte = 6
+    const val BYE_CAMERA_ERROR: Byte = 7
+    const val BYE_SHUTDOWN: Byte = 8
+    const val BYE_REPLACED: Byte = 9
+    const val BYE_INTERNAL: Byte = 10
+
+    /** Cierre deliberado: no se reanuda la sesión ni se programa reconexión. */
+    fun isTerminalBye(reason: Byte): Boolean =
+        reason == BYE_NORMAL || reason == BYE_APP_QUIT || reason == BYE_SHUTDOWN
 }

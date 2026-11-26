@@ -29,6 +29,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import com.camzu.app.data.Protocol
 import com.camzu.app.data.SettingsStore
+import com.camzu.app.data.StreamState
 import com.camzu.app.net.ProtocolCodec
 import java.io.DataInputStream
 import java.net.InetSocketAddress
@@ -48,6 +49,10 @@ import java.util.concurrent.atomic.AtomicLong
 class StreamService : Service() {
 
     private val running = AtomicBoolean(false)
+    /** Evita limpiar dos veces el servicio cuando llegan Bye, ACTION_STOP y onDestroy. */
+    private val stopRequested = AtomicBoolean(false)
+    /** El desktop envió un Bye terminal: no hay que reconectar con backoff. */
+    @Volatile private var peerClosed = false
     private val sequence = AtomicInteger(0)
     private val writeLock = Any()
     private val cameraExecutor = Executors.newSingleThreadExecutor()
@@ -144,7 +149,7 @@ class StreamService : Service() {
     }
 
     override fun onDestroy() {
-        stopStreaming()
+        requestStop(Protocol.BYE_APP_QUIT, "la app se está cerrando")
         cameraExecutor.shutdown()
         lifecycleExecutor.shutdownNow()
         super.onDestroy()
@@ -165,6 +170,9 @@ class StreamService : Service() {
 
     private fun startStreaming(host: String, port: Int, token: ByteArray) {
         if (!running.compareAndSet(false, true)) return
+        stopRequested.set(false)
+        peerClosed = false
+        StreamState.onStart()
         SettingsStore.resolution(this).let { (w, h) ->
             streamWidth = w
             streamHeight = h
@@ -300,8 +308,56 @@ class StreamService : Service() {
         wifiLock = null
     }
 
+    /** Parada ordenada desde el móvil: avisa al desktop antes de cerrar el socket. */
     private fun stopStreaming() {
-        if (!running.getAndSet(false)) return
+        requestStop(Protocol.BYE_NORMAL, "desconectado desde el móvil")
+    }
+
+    /**
+     * Único punto de salida del servicio. `notifyPeer = false` cuando el que
+     * cortó fue el propio desktop: responder un `Bye` con otro `Bye` está
+     * prohibido (§12.1 del protocolo).
+     */
+    private fun requestStop(
+        reason: Byte = Protocol.BYE_NORMAL,
+        message: String = "desconectado desde el móvil",
+        notifyPeer: Boolean = true,
+        byPeer: Boolean = false,
+    ) {
+        if (!stopRequested.compareAndSet(false, true)) return
+        running.set(false)
+        if (notifyPeer && connected) sendBye(reason, message)
+        finishStop(byPeer)
+    }
+
+    /** Escribe el `Bye` fuera del hilo del escritor y con un plazo acotado. */
+    private fun sendBye(reason: Byte, message: String) {
+        val bytes = ProtocolCodec.bye(reason, message, nextSeq())
+        val done = CountDownLatch(1)
+        Thread(
+            {
+                try {
+                    synchronized(writeLock) {
+                        output?.write(bytes)
+                        output?.flush()
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "No se pudo enviar Bye: ${e.message}")
+                } finally {
+                    done.countDown()
+                }
+            },
+            "camzu-bye",
+        ).apply { isDaemon = true }.start()
+        try {
+            done.await(WRITE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    /** Limpieza idempotente: también se ejecuta si `running` ya era false. */
+    private fun finishStop(byPeer: Boolean) {
         releaseLocks()
         connectionLatch?.countDown()
         sendBroadcast(Intent(ScreenOffActivity.ACTION_EXIT))
@@ -337,6 +393,7 @@ class StreamService : Service() {
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+        StreamState.onStop(byPeer)
     }
 
     private fun runStream(host: String, port: Int, token: ByteArray) {
@@ -348,7 +405,7 @@ class StreamService : Service() {
                 // El hilo lector (o un error de escritura) despierta la espera.
                 connectionLatch?.await()
             }
-            if (!running.get()) break
+            if (!running.get() || peerClosed) break
             releaseCameraAndEncoder()
             // Backoff 0.5–15 s con jitter ±20 % (§13.4 del protocolo).
             val backoff = minOf(15_000L, 500L shl minOf(attempt, 5))
@@ -530,8 +587,20 @@ class StreamService : Service() {
                         write(ProtocolCodec.controlResponse(op, status.toByte(), requestId, nextSeq()))
                     }
                     Protocol.TYPE_BYE -> {
-                        Log.i(TAG, "El desktop envió Bye; reconectando")
+                        val (reason, text) = ProtocolCodec.byeFields(payload)
+                            ?: (Protocol.BYE_INTERNAL to "")
+                        Log.i(TAG, "El desktop envió Bye reason=$reason: $text")
                         connected = false
+                        if (Protocol.isTerminalBye(reason)) {
+                            // Desconexión deliberada: no se responde Bye ni se reintenta.
+                            resumeToken = null
+                            sessionId = 0
+                            peerClosed = true
+                            requestStop(
+                                notifyPeer = false,
+                                byPeer = true,
+                            )
+                        }
                         break
                     }
                 }
@@ -884,6 +953,7 @@ class StreamService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val CONNECT_TIMEOUT_MS = 5_000
         private const val ACK_TIMEOUT_MS = 3_000L
+        private const val WRITE_TIMEOUT_MS = 500L
         private const val INITIAL_CONTROL_WAIT_MS = 500L
         private const val KEYFRAME_MIN_INTERVAL_MS = 250L
         private const val IDR_WAIT_TIMEOUT_MS = 1_000L

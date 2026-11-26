@@ -62,6 +62,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.camzu.app.data.Protocol
 import com.camzu.app.data.SettingsStore
+import com.camzu.app.data.StreamState
 import com.camzu.app.ui.CamzuColors
 import com.camzu.app.ui.CamzuTheme
 import com.camzu.app.ui.CamzuThemeState
@@ -164,7 +165,8 @@ private fun CamzuApp(
     var host by remember { mutableStateOf("") }
     var port by remember { mutableStateOf(Protocol.DEFAULT_PORT.toString()) }
     var token by remember { mutableStateOf("") }
-    var streaming by remember { mutableStateOf(false) }
+    // Lo escribe StreamService: el servicio no tiene binder ni broadcast propio.
+    val streaming by StreamState.streaming
     // Se incrementa al cambiar ajustes para reenlazar la vista previa de la cámara.
     var settingsVersion by remember { mutableStateOf(0) }
     var pendingUsb by remember { mutableStateOf(false) }
@@ -173,7 +175,7 @@ private fun CamzuApp(
 
     fun startStream(hostValue: String, portValue: Int, tokenValue: ByteArray) {
         StreamService.start(context, hostValue.trim(), portValue, tokenValue)
-        streaming = true
+        StreamState.onStart()
         page = PAGE_CAMERA
     }
 
@@ -197,6 +199,17 @@ private fun CamzuApp(
     val canStream = cameraGranted && host.isNotBlank() && parsedPort != null && parsedToken != null
 
     Column(modifier = Modifier.fillMaxSize().background(CamzuColors.App).systemBarsPadding()) {
+        if (StreamState.disconnectedByPeer.value) {
+            PixText(
+                "El PC se ha desconectado · escanea el QR para volver a conectar",
+                size = 13.sp,
+                color = CamzuColors.Ink,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(CamzuColors.PinkLight)
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+            )
+        }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (page) {
                 PAGE_HOME -> if (usbMode) {
@@ -230,7 +243,7 @@ private fun CamzuApp(
                     settingsVersion = settingsVersion,
                     onStop = {
                         StreamService.stop(context)
-                        streaming = false
+                        StreamState.onStop()
                     },
                     onStart = {
                         val bytes = parsedToken
