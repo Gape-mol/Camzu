@@ -10,6 +10,7 @@ use std::{
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     time::{Duration, Instant},
 };
@@ -17,7 +18,7 @@ use std::{
 use anyhow::{Context, Result};
 use camzu_core::{
     Frame,
-    server::{Server, ServerEvent, ServerHandle},
+    server::{DisconnectOrigin, Server, ServerEvent, ServerHandle},
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
@@ -421,9 +422,16 @@ fn apply_events(
                 app.set_connected(true);
                 app.set_status_text("Teléfono conectado".into());
             }
-            ServerEvent::ClientDisconnected { reason } => {
+            ServerEvent::ClientDisconnected { origin, reason } => {
+                // Mantener `set_connected(false)`: el binding de `main.slint`
+                // es el que devuelve la ventana a la página Inicio.
                 app.set_connected(false);
-                app.set_status_text(format!("Desconectado: {reason}").into());
+                let label = match origin {
+                    DisconnectOrigin::Phone => "El teléfono se ha desconectado",
+                    DisconnectOrigin::Pc => "Desconectado desde el PC",
+                    DisconnectOrigin::Error => "Conexión perdida",
+                };
+                app.set_status_text(format!("{label}: {reason}").into());
                 app.set_has_frame(false);
                 let rotate = {
                     let mut inner = match state.lock() {
@@ -664,8 +672,19 @@ pub fn run(server: Server, ctx: UiContext) -> Result<()> {
             }
         }
     });
+    let close_handle = handle.clone();
     app.on_close_window(move || {
-        let _ = slint::quit_event_loop();
+        // No esperar en el hilo de la UI: el servidor escribe el `Bye` en su
+        // propio hilo y confirma por un canal interno. El timeout garantiza
+        // que la ventana siempre se cierra.
+        let (ack_tx, ack_rx) = mpsc::channel();
+        close_handle.request_shutdown(ack_tx);
+        let _ = std::thread::Builder::new()
+            .name("camzu-close".into())
+            .spawn(move || {
+                let _ = ack_rx.recv_timeout(Duration::from_millis(500));
+                let _ = slint::quit_event_loop();
+            });
     });
 
     // Primera actualización cuando el event loop ya está vivo.

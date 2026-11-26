@@ -82,11 +82,21 @@ impl Default for StreamRequest {
     }
 }
 
+/// Quién inició la desconexión. La UI lo usa para distinguir «Desconectar» del
+/// PC de un cierre deliberado del teléfono; los cortes de red son `Error`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisconnectOrigin {
+    Phone,
+    Pc,
+    Error,
+}
+
 #[derive(Debug, Clone)]
 pub enum ServerEvent {
     Listening(SocketAddr),
     ClientConnected(SocketAddr),
     ClientDisconnected {
+        origin: DisconnectOrigin,
         reason: String,
     },
     DecodeError(String),
@@ -127,6 +137,12 @@ pub struct ServerHandle {
     stream: watch::Sender<StreamRequest>,
     /// Contador de peticiones de desconexión; cada conexión lo observa.
     disconnect: watch::Sender<u64>,
+    /// `true` mientras haya un teléfono autenticado. Evita registrar acks de
+    /// cierre cuando no hay conexión (o esta aún está en el handshake).
+    busy: Arc<AtomicBool>,
+    /// Confirmaciones internas para el cierre de la ventana: se responden cuando
+    /// el servidor ha escrito el `Bye`. No viajan por la red (§12.1).
+    shutdown_acks: Arc<StdMutex<Vec<std::sync::mpsc::Sender<()>>>>,
 }
 
 impl ServerHandle {
@@ -186,6 +202,21 @@ impl ServerHandle {
             .send_modify(|count| *count = count.wrapping_add(1));
     }
 
+    /// Cierre de la ventana: pide desconexión y registra un ack que se responde
+    /// cuando el `Bye` ya está escrito. Si no hay teléfono conectado se responde
+    /// de inmediato. El llamado NO debe bloquear el event loop de la UI.
+    pub fn request_shutdown(&self, ack: std::sync::mpsc::Sender<()>) {
+        if !self.busy.load(Ordering::Acquire) {
+            let _ = ack.send(());
+            return;
+        }
+        if let Ok(mut acks) = self.shutdown_acks.lock() {
+            acks.push(ack);
+        }
+        self.disconnect
+            .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
     pub fn stream_request(&self) -> StreamRequest {
         *self.stream.borrow()
     }
@@ -196,6 +227,8 @@ pub struct Server {
     token: Arc<Mutex<[u8; TOKEN_LEN]>>,
     stream: watch::Sender<StreamRequest>,
     disconnect: watch::Sender<u64>,
+    busy: Arc<AtomicBool>,
+    shutdown_acks: Arc<StdMutex<Vec<std::sync::mpsc::Sender<()>>>>,
     vcam: Option<SharedVirtualCamera>,
 }
 
@@ -209,6 +242,8 @@ impl Server {
             token,
             stream,
             disconnect,
+            busy: Arc::new(AtomicBool::new(false)),
+            shutdown_acks: Arc::new(StdMutex::new(Vec::new())),
             vcam: None,
         }
     }
@@ -226,6 +261,8 @@ impl Server {
             token: Arc::clone(&self.token),
             stream: self.stream.clone(),
             disconnect: self.disconnect.clone(),
+            busy: Arc::clone(&self.busy),
+            shutdown_acks: Arc::clone(&self.shutdown_acks),
         }
     }
 
@@ -242,7 +279,9 @@ impl Server {
         info!("escuchando en {local_addr}");
         let _ = events.send(ServerEvent::Listening(local_addr)).await;
 
-        let busy = Arc::new(AtomicBool::new(false));
+        let busy = Arc::clone(&self.busy);
+        busy.store(false, Ordering::Release);
+        let shutdown_acks = Arc::clone(&self.shutdown_acks);
         let session = Arc::new(Mutex::new(None::<Session>));
         let next_session_id = Arc::new(AtomicU32::new(1));
 
@@ -259,6 +298,7 @@ impl Server {
             let stream = self.stream.subscribe();
             let disconnect = self.disconnect.subscribe();
             let vcam = self.vcam.clone();
+            let shutdown_acks = Arc::clone(&shutdown_acks);
             tokio::spawn(async move {
                 if let Err(err) = handle_connection(
                     socket,
@@ -272,6 +312,7 @@ impl Server {
                     events.clone(),
                     stream,
                     disconnect,
+                    shutdown_acks,
                     vcam,
                 )
                 .await
@@ -279,6 +320,7 @@ impl Server {
                     warn!("conexión de {peer} cerrada: {err:#}");
                     let _ = events
                         .send(ServerEvent::ClientDisconnected {
+                            origin: DisconnectOrigin::Error,
                             reason: format!("{err:#}"),
                         })
                         .await;
@@ -297,8 +339,10 @@ where
         msg: msg.to_string(),
     }))
     .with_seq(seq);
-    let _ = write_message(writer, &bye).await;
-    let _ = writer.shutdown().await;
+    // En el runtime `current_thread` una escritura bloqueada detendría también
+    // el keepalive y el cierre de la ventana (§12.1).
+    let _ = time::timeout(Duration::from_millis(500), write_message(writer, &bye)).await;
+    let _ = time::timeout(Duration::from_millis(100), writer.shutdown()).await;
 }
 
 // Cada conexión necesita su propio estado; agruparlo en una struct para
@@ -316,6 +360,7 @@ async fn handle_connection(
     events: mpsc::Sender<ServerEvent>,
     mut stream: watch::Receiver<StreamRequest>,
     mut disconnect: watch::Receiver<u64>,
+    shutdown_acks: Arc<StdMutex<Vec<std::sync::mpsc::Sender<()>>>>,
     vcam: Option<SharedVirtualCamera>,
 ) -> Result<()> {
     socket.set_nodelay(true)?;
@@ -488,6 +533,7 @@ async fn handle_connection(
     ping_interval.tick().await; // el primer tick es inmediato
     let mut disconnect_alive = true;
     let mut user_disconnect = false;
+    let mut origin = DisconnectOrigin::Error;
     let mut end_reason = String::from("conexión cerrada");
     // Último momento con vídeo (o en que se pidió que volviera a haberlo).
     let mut video_stamp = Instant::now();
@@ -670,7 +716,15 @@ async fn handle_connection(
                     }
                     Payload::Bye(b) => {
                         info!("el teléfono se despidió: {} ({})", b.msg, b.reason);
-                        end_reason = "el teléfono se desconectó".into();
+                        origin = DisconnectOrigin::Phone;
+                        // Solo los motivos deliberados borran la sesión; un
+                        // CAMERA_ERROR permite reanudar sin escanear el QR.
+                        user_disconnect = bye::is_terminal(b.reason);
+                        end_reason = if user_disconnect {
+                            "el teléfono se desconectó".into()
+                        } else {
+                            format!("el teléfono se desconectó: {}", b.msg)
+                        };
                         break Ok(());
                     }
                     Payload::HelloAck(_) => {
@@ -752,6 +806,7 @@ async fn handle_connection(
                 info!("desconexión pedida desde el PC");
                 send_bye(&mut writer, bye::NORMAL, "desconectado desde el PC", outgoing_seq).await;
                 user_disconnect = true;
+                origin = DisconnectOrigin::Pc;
                 end_reason = "desconectado desde el PC".into();
                 break Ok(());
             }
@@ -773,6 +828,13 @@ async fn handle_connection(
     // 5. Cierre y liberación de sesión (también tras un error de red).
     queue.stop();
     busy.store(false, Ordering::Release);
+    // El `Bye` ya se ha escrito (o se ha agotado el timeout): despertar a quien
+    // esperaba cerrar la ventana, aunque la conexión haya fallado antes.
+    if let Ok(mut acks) = shutdown_acks.lock() {
+        for ack in acks.drain(..) {
+            let _ = ack.send(());
+        }
+    }
     *session.lock().await = if user_disconnect {
         // «Desconectar» olvida la sesión: no se puede reanudar sin QR nuevo.
         None
@@ -787,7 +849,10 @@ async fn handle_connection(
         // Los cierres limpios (Bye, timeout, desconexión manual) también
         // tienen que llegar a la UI; los errores los notifica `run`.
         let _ = events
-            .send(ServerEvent::ClientDisconnected { reason: end_reason })
+            .send(ServerEvent::ClientDisconnected {
+                origin,
+                reason: end_reason,
+            })
             .await;
     }
     result

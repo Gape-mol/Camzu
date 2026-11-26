@@ -67,6 +67,13 @@ pub mod bye {
     pub const CAMERA_ERROR: u8 = 7;
     pub const SHUTDOWN: u8 = 8;
     pub const REPLACED: u8 = 9;
+    pub const INTERNAL: u8 = 10;
+
+    /// Un `Bye` con estos motivos es una desconexión deliberada: el receptor
+    /// invalida la sesión (no admite `resume`) y no programa reconexión (§12.2).
+    pub fn is_terminal(reason: u8) -> bool {
+        matches!(reason, NORMAL | APP_QUIT | SHUTDOWN)
+    }
 }
 
 /// Códigos de `HelloAck` (§7.4).

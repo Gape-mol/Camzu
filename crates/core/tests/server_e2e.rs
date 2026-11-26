@@ -7,6 +7,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
+        mpsc as std_mpsc,
     },
     time::Duration,
 };
@@ -14,10 +15,10 @@ use std::{
 use camzu_core::{
     Frame, FrameBuffer, PixelFormat, VirtualCamera,
     protocol::{
-        CAP_CONTROL, CAP_RESUME, Hello, Message, Payload, TOKEN_LEN, VideoConfig, ack,
+        Bye, CAP_CONTROL, CAP_RESUME, Hello, Message, Payload, TOKEN_LEN, VideoConfig, ack, bye,
         read_message, write_message,
     },
-    server::{Server, ServerConfig, ServerEvent},
+    server::{DisconnectOrigin, Server, ServerConfig, ServerEvent},
 };
 use tokio::{net::TcpStream, sync::mpsc, time::timeout};
 
@@ -428,9 +429,174 @@ async fn desktop_disconnect_sends_bye_and_notifies_ui() {
             .await
             .expect("timeout esperando ClientDisconnected")
             .expect("canal de eventos cerrado");
-        if let ServerEvent::ClientDisconnected { reason } = event {
+        if let ServerEvent::ClientDisconnected { origin, reason } = event {
+            assert_eq!(origin, DisconnectOrigin::Pc);
             break reason;
         }
     };
     assert!(reason.contains("PC"), "motivo inesperado: {reason}");
+}
+
+/// El teléfono envía `Bye(NORMAL)`: el desktop deja de transmitir, avisa a la
+/// UI con `origin = Phone` y olvida la sesión (el `resume_token` ya no sirve).
+#[tokio::test]
+async fn phone_disconnect_invalidates_session_and_notifies_ui() {
+    let token = [0x35u8; TOKEN_LEN];
+    let server = Server::new(ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        token,
+        device_name: "Camzu test".into(),
+    });
+    let (frames_tx, _frames_rx) = mpsc::channel(1);
+    let (events_tx, mut events_rx) = mpsc::channel(16);
+    tokio::spawn(server.run(frames_tx, events_tx));
+
+    let addr = loop {
+        let event = timeout(Duration::from_secs(2), events_rx.recv())
+            .await
+            .expect("timeout esperando Listening")
+            .expect("canal de eventos cerrado");
+        if let ServerEvent::Listening(addr) = event {
+            break addr;
+        }
+    };
+
+    let mut stream = TcpStream::connect(addr).await.expect("conectar");
+    let hello = Message::new(Payload::Hello(Hello {
+        auth_method: 0,
+        token,
+        session_id: 0,
+        min_version: 0,
+        max_version: 0,
+        capabilities: CAP_CONTROL | CAP_RESUME,
+        name: "test".into(),
+    }))
+    .with_seq(0);
+    write_message(&mut stream, &hello).await.expect("Hello");
+    let mut buf = Vec::new();
+    let ack = timeout(Duration::from_secs(2), read_message(&mut stream, &mut buf))
+        .await
+        .expect("timeout HelloAck")
+        .expect("leer HelloAck");
+    let Payload::HelloAck(hello_ack) = ack.payload else {
+        panic!("se esperaba HelloAck");
+    };
+    assert_eq!(hello_ack.status, ack::OK);
+
+    loop {
+        let event = timeout(Duration::from_secs(2), events_rx.recv())
+            .await
+            .expect("timeout esperando ClientConnected")
+            .expect("canal de eventos cerrado");
+        if matches!(event, ServerEvent::ClientConnected(_)) {
+            break;
+        }
+    }
+
+    let bye = Message::new(Payload::Bye(Bye {
+        reason: bye::NORMAL,
+        msg: "desconectado desde el móvil".into(),
+    }))
+    .with_seq(1);
+    write_message(&mut stream, &bye)
+        .await
+        .expect("Bye del teléfono");
+
+    let origin = loop {
+        let event = timeout(Duration::from_secs(2), events_rx.recv())
+            .await
+            .expect("timeout esperando ClientDisconnected")
+            .expect("canal de eventos cerrado");
+        if let ServerEvent::ClientDisconnected { origin, reason } = event {
+            assert!(reason.contains("teléfono"), "motivo inesperado: {reason}");
+            break origin;
+        }
+    };
+    assert_eq!(origin, DisconnectOrigin::Phone);
+
+    // La sesión se olvidó: una reanudación con el token anterior se rechaza.
+    let mut resume = TcpStream::connect(addr).await.expect("reconectar");
+    let hello = Message::new(Payload::Hello(Hello {
+        auth_method: 1,
+        token: hello_ack.resume_token,
+        session_id: hello_ack.session_id,
+        min_version: 0,
+        max_version: 0,
+        capabilities: CAP_CONTROL | CAP_RESUME,
+        name: "test".into(),
+    }))
+    .with_seq(0);
+    write_message(&mut resume, &hello)
+        .await
+        .expect("Hello de reanudación");
+    let ack = timeout(Duration::from_secs(2), read_message(&mut resume, &mut buf))
+        .await
+        .expect("timeout HelloAck de reanudación")
+        .expect("leer HelloAck");
+    assert!(matches!(ack.payload, Payload::HelloAck(ref a) if a.status == ack::NEED_PAIRING));
+}
+
+/// Cerrar la ventana: `request_shutdown` confirma por un canal interno que el
+/// `Bye` ya se escribió, sin bloquear al llamador.
+#[tokio::test]
+async fn close_window_ack_waits_for_bye() {
+    let token = [0x46u8; TOKEN_LEN];
+    let server = Server::new(ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        token,
+        device_name: "Camzu test".into(),
+    });
+    let handle = server.handle();
+    let (frames_tx, _frames_rx) = mpsc::channel(1);
+    let (events_tx, mut events_rx) = mpsc::channel(16);
+    tokio::spawn(server.run(frames_tx, events_tx));
+
+    let addr = loop {
+        let event = timeout(Duration::from_secs(2), events_rx.recv())
+            .await
+            .expect("timeout esperando Listening")
+            .expect("canal de eventos cerrado");
+        if let ServerEvent::Listening(addr) = event {
+            break addr;
+        }
+    };
+
+    let mut stream = TcpStream::connect(addr).await.expect("conectar");
+    let hello = Message::new(Payload::Hello(Hello {
+        auth_method: 0,
+        token,
+        session_id: 0,
+        min_version: 0,
+        max_version: 0,
+        capabilities: CAP_CONTROL | CAP_RESUME,
+        name: "test".into(),
+    }))
+    .with_seq(0);
+    write_message(&mut stream, &hello).await.expect("Hello");
+    let mut buf = Vec::new();
+    let ack = timeout(Duration::from_secs(2), read_message(&mut stream, &mut buf))
+        .await
+        .expect("timeout HelloAck")
+        .expect("leer HelloAck");
+    assert!(matches!(ack.payload, Payload::HelloAck(ref a) if a.status == ack::OK));
+    loop {
+        let event = timeout(Duration::from_secs(2), events_rx.recv())
+            .await
+            .expect("timeout esperando ClientConnected")
+            .expect("canal de eventos cerrado");
+        if matches!(event, ServerEvent::ClientConnected(_)) {
+            break;
+        }
+    }
+
+    let (ack_tx, ack_rx) = std_mpsc::channel();
+    handle.request_shutdown(ack_tx);
+    let bye = timeout(Duration::from_secs(2), read_message(&mut stream, &mut buf))
+        .await
+        .expect("timeout esperando Bye")
+        .expect("leer Bye");
+    assert!(matches!(bye.payload, Payload::Bye(ref b) if b.reason == bye::NORMAL));
+    ack_rx
+        .recv_timeout(Duration::from_millis(500))
+        .expect("el servidor debía confirmar el cierre");
 }

@@ -670,6 +670,12 @@ Si un extremo no recibe **ningún** mensaje durante **10 s**, considera la conex
 | 9 | `REPLACED` | servidor | Otra conexión tomó el relevo (reconexión con `resume`) |
 | 10 | `INTERNAL` | ambos | Fallo interno no recuperable (memoria, IO inesperada) |
 
+Los motivos `NORMAL`, `APP_QUIT` y `SHUTDOWN` son **terminales**: quien los recibe
+cierra la sesión, invalida el `resume_token`, rota el QR (en el desktop) y **no programa
+reconexión** (en el teléfono). Un `CAMERA_ERROR` u otros motivos de error no son terminales:
+la sesión se conserva 60 s para permitir `resume`. Un `Bye` es siempre una notificación de
+desconexión deliberada; el receptor MUST NOT responder con otro `Bye` (§12.1).
+
 Tras enviar `Bye`, el emisor cierra el socket (half-close de escritura y `close` al cabo de
 500 ms). El receptor de un `Bye` MUST cerrar sin responder otro `Bye`.
 
@@ -684,8 +690,13 @@ errores de decodificación, `RTT` p50/p95 y latencia estimada extremo a extremo
 ## 13. Desconexión, reconexión y emparejamiento
 
 ### 13.1 Cierre ordenado
-1. El que cierra envía `Bye`.
-2. Cierra el socket; el otro extremo ve `EOF` y pasa a `CLOSED` sin enviar `Bye`.
+1. El que cierra envía `Bye` con un motivo explícito (§12.2). El móvil envía
+   `Bye(NORMAL)` al pulsar «Detener» y `Bye(APP_QUIT)` al cerrar la app; el desktop envía
+   `Bye(NORMAL)` al pulsar «Desconectar» y al cerrar la ventana.
+2. Cierra el socket; el otro extremo ve el `Bye` (o un `EOF` si la red falló) y pasa a
+   `CLOSED` sin responder `Bye`.
+3. Si el motivo es terminal, ninguno de los dos conserva la sesión: hay que escanear el QR
+   otra vez. Si no lo es, el móvil aplica el backoff de §13.4 con `resume`.
 
 ### 13.2 Desconexión abrupta (EOF, RST, cable, WiFi)
 - El receptor de un `EOF` a mitad de mensaje descarta el mensaje incompleto y cierra.
@@ -935,7 +946,8 @@ Receptor (desktop):
 - [ ] Anuncia `PAUSE`, envía el estado inicial tras `HelloAck` y reenvía `Resume` con backoff.
 - [ ] Deja de enviar `VideoFrame` en pausa sin cerrar el socket ni los `Ping`.
 - [ ] `Ping` cada 3 s y cálculo de RTT y offset con suavizado.
-- [ ] `Bye` en todos los cierres ordenados; no responde `Bye` a un `Bye`.
+- [x] `Bye` en todos los cierres ordenados (también del móvil); no responde `Bye` a un `Bye`.
+- [x] Distingue `Bye` terminal (sin reconexión, QR nuevo) de un corte temporal (`resume`).
 
 ---
 
@@ -946,3 +958,4 @@ Receptor (desktop):
 | 2026-11-20 | v0 (borrador) | Framing de 16 bytes, tipos 0–4, sin handshake definido |
 | 2026-11-20 | **v0 (final)** | Magic `"PC"` → **`"CZ"`**; cabecera de **24 bytes** con `version`, `header_len` y `seq`; tipos renumerados (0 = inválido, `Hello` = 1 … `Bye` = 8); `HelloAck` con sesión y token de reanudación; `Control` con envelope y `RequestKeyframe`; `Ping`/`Pong` con medida de desfase; límites de tamaño, timeouts y tabla de errores; política de descarte y keyframes; QR y reconexión; audio y control de cámara reservados para v1 |
 | 2026-11-23 | **v0.1** | Bit 3 de capacidades pasa de `ADAPTIVE_BITRATE` (reservado) a **`PAUSE`**. Nuevas ops `Control`: **`Pause` (`0x02`)** y **`Resume` (`0x03`)**, idempotentes y sujetas a negociación. Estado inicial tras `HelloAck`, espera de 500 ms en el teléfono, reintento de `Resume` con backoff y `should_stream = !manual_pause && (preview_visible || vcam_viewers)`. Sin cambios en framing, tipos de mensaje ni política de descarte |
+| 2026-11-26 | **v0.2** | Desconexión coordinada: el móvil envía `Bye(NORMAL/APP_QUIT)` y el desktop `Bye(NORMAL/SHUTDOWN)` al cerrar la ventana. Se declara `INTERNAL (10)` y se definen motivos **terminales** (`NORMAL`, `APP_QUIT`, `SHUTDOWN`): invalidan `resume_token`, rotan el QR y desactivan el backoff. `CAMERA_ERROR` sigue siendo recuperable. Sin cambios en framing, tipos ni capacidades |
