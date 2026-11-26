@@ -107,6 +107,14 @@ Trabajo de las fases 1–5 del plan de rendimiento; los números y lo que queda 
   faltan batería, temperatura, GPU, WiFi y 1080p30 en release.
 - [ ] Reducir copias del payload y conectar la cámara virtual para producir salida YUV.
 
+## Hito 7 (propuesto): desconexión coordinada, icono por tema y ajustes remotos
+Diseño detallado en `docs/PLAN-CONTROL-REMOTO.md`. Hacer una parte a la vez, en este orden:
+- [ ] A. Desconexión coordinada: `Bye` desde el móvil, `Bye` al cerrar la ventana del PC y
+      distinción entre cierre terminal (sin reconexión, QR nuevo) y corte temporal (con `resume`).
+- [ ] B. Icono de launcher de Android por tema (Teal/Cherry/Lemon) con `activity-alias`.
+- [ ] C. Cambios de resolución/fps/cámara/bitrate desde Ajustes: mostrar lo aplicado en
+      Transmisión y enviarlo al móvil vía `Control` (`SetVideoConfig`, `SetLens`).
+
 ## Criterios de "hecho" para cualquier tarea
 - Compila y los tests pasan (`cargo fmt`, `cargo clippy`, `cargo test`).
 - Probado manualmente con el flujo real cuando aplica.
