@@ -156,3 +156,48 @@ pub fn fill_bars(bytes: &mut [u8], width: u32, height: u32) {
         *byte = 128;
     }
 }
+
+/// Imagen «Esperando tu teléfono…» (diseño de Figma) en NV12 1280x720, rango limitado.
+static WAITING_NV12: &[u8] = include_bytes!("../assets/waiting_1280x720.nv12");
+const WAITING_W: usize = 1280;
+const WAITING_H: usize = 720;
+
+/// Rellena `bytes` (NV12 `width`x`height`) con la pantalla de espera, escalando por
+/// vecino más cercano si el anillo anuncia otro tamaño. Si el tamaño no es válido
+/// (impar o buffer corto) cae a las barras de color.
+pub fn fill_waiting(bytes: &mut [u8], width: u32, height: u32) {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0
+        || h == 0
+        || !w.is_multiple_of(2)
+        || !h.is_multiple_of(2)
+        || bytes.len() < w * h * 3 / 2
+    {
+        fill_bars(bytes, width, height);
+        return;
+    }
+    if w == WAITING_W && h == WAITING_H {
+        bytes[..WAITING_NV12.len()].copy_from_slice(WAITING_NV12);
+        return;
+    }
+    let src_uv = &WAITING_NV12[WAITING_W * WAITING_H..];
+    for row in 0..h {
+        let sy = row * WAITING_H / h;
+        for col in 0..w {
+            bytes[row * w + col] = WAITING_NV12[sy * WAITING_W + col * WAITING_W / w];
+        }
+    }
+    let (dst_y, dst_uv) = bytes.split_at_mut(w * h);
+    let _ = dst_y;
+    for row in 0..h / 2 {
+        let sy = row * (WAITING_H / 2) / (h / 2);
+        for pair in 0..w / 2 {
+            let sx = pair * (WAITING_W / 2) / (w / 2);
+            let s = sy * WAITING_W + sx * 2;
+            let d = row * w + pair * 2;
+            dst_uv[d] = src_uv[s];
+            dst_uv[d + 1] = src_uv[s + 1];
+        }
+    }
+}

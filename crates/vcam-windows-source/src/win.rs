@@ -71,7 +71,7 @@ use windows::{
 };
 
 use crate::{
-    frame::{FrameReader, fill_bars},
+    frame::{FrameReader, fill_waiting},
     log::vlog,
 };
 
@@ -586,7 +586,7 @@ impl StreamCore {
                 continue; // el token se descarta; el consumidor pedirá otro
             }
 
-            // 3. Elegir buffer: frame nuevo, el anterior o barras de color.
+            // 3. Elegir buffer: frame nuevo, el anterior o la pantalla de espera.
             reader.poll_attach();
             if reader.has_new() {
                 // SAFETY: MFCreateMemoryBuffer devuelve un buffer de `slot_bytes`.
@@ -604,13 +604,13 @@ impl StreamCore {
                 // SAFETY: idem.
                 if let Ok(buffer) = unsafe { MFCreateMemoryBuffer(slot_bytes as u32) }
                     && fill_buffer(&buffer, slot_bytes, |dst| {
-                        fill_bars(dst, self.config.width, self.config.height);
+                        fill_waiting(dst, self.config.width, self.config.height);
                         true
                     })
                 {
                     cached = Some(Free(buffer));
                     cached_is_live = false;
-                    vlog!("mostrando barras de color (sin frames del anillo)");
+                    vlog!("mostrando la pantalla «Esperando tu teléfono» (sin frames del anillo)");
                 }
             }
             let Some(buffer) = cached.as_ref() else {
