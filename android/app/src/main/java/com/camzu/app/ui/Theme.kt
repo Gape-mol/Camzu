@@ -14,6 +14,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.camzu.app.LauncherIcons
 import com.camzu.app.R
 import com.camzu.app.data.SettingsStore
 
@@ -23,11 +24,13 @@ object CamzuThemeState {
 
     fun load(context: Context) {
         index = SettingsStore.theme(context).coerceIn(0, 2)
+        LauncherIcons.apply(context, index)
     }
 
     fun select(context: Context, value: Int) {
         index = value.coerceIn(0, 2)
         SettingsStore.saveTheme(context, index)
+        LauncherIcons.apply(context, index)
     }
 }
 

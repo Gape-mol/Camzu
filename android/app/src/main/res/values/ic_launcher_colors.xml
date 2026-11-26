@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Fondos de los iconos de launcher por tema (mismos colores que CamzuColors.App). -->
+    <color name="ic_launcher_bg_teal">#DDF6F2</color>
+    <color name="ic_launcher_bg_cherry">#FDEBEF</color>
+    <color name="ic_launcher_bg_lemon">#FFF8DC</color>
+</resources>

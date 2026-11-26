@@ -113,7 +113,9 @@ Diseño detallado en `docs/PLAN-CONTROL-REMOTO.md`. Hacer una parte a la vez, en
       distinción entre cierre terminal (sin reconexión, QR nuevo) y corte temporal (con `resume`).
       Implementado y cubierto por 3 tests e2e; falta repetir la prueba manual con el teléfono
       (estaba desconectado al terminar).
-- [ ] B. Icono de launcher de Android por tema (Teal/Cherry/Lemon) con `activity-alias`.
+- [x] B. Icono de launcher de Android por tema (Teal/Cherry/Lemon) con `activity-alias`.
+      Compila; falta comprobar en el launcher que solo aparece un icono y que cambiar el tema
+      durante una transmisión no corta el vídeo.
 - [ ] C. Cambios de resolución/fps/cámara/bitrate desde Ajustes: mostrar lo aplicado en
       Transmisión y enviarlo al móvil vía `Control` (`SetVideoConfig`, `SetLens`).
 
