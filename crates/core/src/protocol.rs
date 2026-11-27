@@ -29,6 +29,8 @@ pub const CAP_CONTROL: u32 = 0x0002;
 pub const CAP_RESUME: u32 = 0x0004;
 /// El receptor acepta `Control(Pause)` y `Control(Resume)` (§10.2).
 pub const CAP_PAUSE: u32 = 0x0008;
+/// El receptor acepta `SetVideoConfig` y `SetLens` (§10.2).
+pub const CAP_REMOTE_CONFIG: u32 = 0x0010;
 
 /// Operaciones de `Control` (§10.2).
 pub mod control_op {
@@ -37,6 +39,10 @@ pub mod control_op {
     pub const PAUSE: u8 = 0x02;
     /// Desktop → teléfono: volver a arrancar cámara y encoder.
     pub const RESUME: u8 = 0x03;
+    /// Desktop → teléfono: 0 trasera, 1 frontal (1 byte de datos).
+    pub const SET_LENS: u8 = 0x12;
+    /// Desktop → teléfono: w/h/fps/bitrate (12 bytes de datos).
+    pub const SET_VIDEO_CONFIG: u8 = 0x20;
 }
 
 /// Genera un token de emparejamiento o de reanudación con el CSPRNG del SO.
@@ -896,6 +902,49 @@ mod tests {
         }
         assert_eq!(CAP_PAUSE, 0x0008);
         assert_ne!(CAP_PAUSE & CAP_CONTROL, CAP_CONTROL);
+    }
+
+    #[test]
+    fn remote_config_controls_round_trip() {
+        let mut data = Vec::new();
+        data.extend_from_slice(&1280u16.to_le_bytes());
+        data.extend_from_slice(&720u16.to_le_bytes());
+        data.extend_from_slice(&30u16.to_le_bytes());
+        data.extend_from_slice(&1u16.to_le_bytes());
+        data.extend_from_slice(&4_000_000u32.to_le_bytes());
+        assert_eq!(data.len(), 12);
+        let msg = Message::new(Payload::Control(Control {
+            op: control_op::SET_VIDEO_CONFIG,
+            status: 0,
+            request_id: 12,
+            data: data.clone(),
+        }))
+        .with_seq(4);
+        let bytes = msg.encode();
+        match decode_payload(msg.message_type(), &bytes[24..]).unwrap() {
+            Payload::Control(c) => {
+                assert_eq!(c.op, control_op::SET_VIDEO_CONFIG);
+                assert_eq!(c.data, data);
+            }
+            other => panic!("se esperaba Control, llegó {other:?}"),
+        }
+
+        let msg = Message::new(Payload::Control(Control {
+            op: control_op::SET_LENS,
+            status: 0,
+            request_id: 13,
+            data: vec![1],
+        }))
+        .with_seq(5);
+        let bytes = msg.encode();
+        match decode_payload(msg.message_type(), &bytes[24..]).unwrap() {
+            Payload::Control(c) => {
+                assert_eq!(c.op, control_op::SET_LENS);
+                assert_eq!(c.data, vec![1]);
+            }
+            other => panic!("se esperaba Control, llegó {other:?}"),
+        }
+        assert_eq!(CAP_REMOTE_CONFIG, 0x0010);
     }
 
     #[test]

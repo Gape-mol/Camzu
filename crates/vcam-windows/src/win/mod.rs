@@ -115,6 +115,7 @@ impl WindowsVirtualCamera {
             writer,
             width,
             height,
+            fps,
         });
         info!(
             "cámara virtual: anillo NV12 {width}x{height} a {fps} fps en {}",
@@ -131,6 +132,7 @@ struct State {
     writer: RingWriter,
     width: u32,
     height: u32,
+    fps: u32,
 }
 
 impl VirtualCamera for WindowsVirtualCamera {
@@ -142,7 +144,7 @@ impl VirtualCamera for WindowsVirtualCamera {
         let changed = self
             .state
             .as_ref()
-            .is_none_or(|state| state.width != width || state.height != height);
+            .is_none_or(|state| state.width != width || state.height != height || state.fps != fps);
         if !changed {
             return Ok(());
         }

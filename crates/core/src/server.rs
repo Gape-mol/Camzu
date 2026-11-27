@@ -5,7 +5,7 @@
 //! `Ping`/`Pong` nunca esperen a la decodificación.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     net::SocketAddr,
     sync::{
         Arc, Condvar, Mutex as StdMutex, MutexGuard,
@@ -28,9 +28,9 @@ use crate::{
     Frame, VirtualCamera,
     decode::{DecodeError, FrameTargets, H264Decoder, PREVIEW_MAX},
     protocol::{
-        Bye, CAP_CONTROL, CAP_PAUSE, CAP_RESUME, Control, FLAG_KEYFRAME, FLAG_PARAM_SETS,
-        FLAG_RESPONSE, HelloAck, Message, Payload, Ping, Pong, ProtocolError, TOKEN_LEN, ack, bye,
-        control_op, generate_token, read_message, write_message,
+        Bye, CAP_CONTROL, CAP_PAUSE, CAP_REMOTE_CONFIG, CAP_RESUME, Control, FLAG_KEYFRAME,
+        FLAG_PARAM_SETS, FLAG_RESPONSE, HelloAck, Message, Payload, Ping, Pong, ProtocolError,
+        TOKEN_LEN, ack, bye, control_op, generate_token, read_message, write_message,
     },
 };
 
@@ -43,6 +43,10 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(3);
 const RESUME_WINDOW: Duration = Duration::from_secs(60);
 const KEYFRAME_COOLDOWN: Duration = Duration::from_millis(250);
+/// §10.3: una petición de control sin respuesta se marca fallida, pero no cierra.
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(2);
+/// Valor interno (no viaja en el protocolo) para marcar "petición en vuelo".
+pub const CONTROL_PENDING: u8 = 255;
 /// Si tras pedir `Resume` no llega vídeo en este plazo, se reintenta.
 const RESUME_VIDEO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RESUME_RETRIES: u32 = 3;
@@ -60,6 +64,20 @@ pub struct ServerConfig {
     pub device_name: String,
 }
 
+/// Configuración que el usuario eligió en el desktop. `None` significa que se
+/// respeta lo que anuncie el móvil; se envía al teléfono solo cuando el usuario
+/// toca un selector (y se reenvía al reconectar).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamSettings {
+    pub width: u16,
+    pub height: u16,
+    pub fps: u16,
+    /// 0 = automático (lo decide el encoder del teléfono).
+    pub bitrate_bps: u32,
+    /// 0 trasera, 1 frontal.
+    pub lens: u8,
+}
+
 /// Interés agregado del desktop: si hay que transmitir, si se necesita la
 /// copia RGBA para la vista previa y cuántas apps tienen abierta la cámara
 /// virtual.
@@ -70,6 +88,7 @@ pub struct StreamRequest {
     /// Consumidores con un stream abierto sobre la cámara virtual. Si es 0 no
     /// se decodifica YUV a resolución completa.
     pub vcam_viewers: u32,
+    pub desired: Option<StreamSettings>,
 }
 
 impl Default for StreamRequest {
@@ -78,6 +97,7 @@ impl Default for StreamRequest {
             streaming: true,
             preview: true,
             vcam_viewers: 0,
+            desired: None,
         }
     }
 }
@@ -105,6 +125,14 @@ pub enum ServerEvent {
         width: u32,
         height: u32,
         fps: u32,
+        bitrate_bps: u32,
+    },
+    /// El teléfono admite (o no) los cambios remotos de cámara.
+    RemoteConfigSupported(bool),
+    /// Resultado de un `SetVideoConfig`/`SetLens`; `status` sigue §10.3.
+    StreamConfigResult {
+        op: u8,
+        status: u8,
     },
     /// Nombre que anuncia el teléfono en el Hello.
     Device {
@@ -128,6 +156,16 @@ struct Session {
     id: u32,
     resume_token: [u8; TOKEN_LEN],
     disconnected_at: Instant,
+}
+
+/// Firma del `VideoConfig`: incluye fps para recrear la cámara virtual si cambia.
+type ConfigSignature = (u16, u16, u16, u16, Vec<u8>, Vec<u8>);
+
+/// Petición de control en vuelo. `streaming` solo se rellena para Pause/Resume.
+struct PendingControl {
+    op: u8,
+    created: Instant,
+    streaming: Option<bool>,
 }
 
 /// Permite a la UI rotar el token y publicar el interés de transmisión.
@@ -189,6 +227,18 @@ impl ServerHandle {
                 false
             } else {
                 request.vcam_viewers = viewers;
+                true
+            }
+        });
+    }
+
+    /// El usuario eligió resolución/fps/bitrate/cámara en Ajustes.
+    pub fn set_stream_settings(&self, settings: StreamSettings) {
+        self.stream.send_if_modified(|request| {
+            if request.desired == Some(settings) {
+                false
+            } else {
+                request.desired = Some(settings);
                 true
             }
         });
@@ -396,11 +446,12 @@ async fn handle_connection(
     };
     let peer_caps = hello.capabilities;
     let supports_pause = peer_caps & CAP_PAUSE != 0;
+    let supports_remote_config = peer_caps & CAP_REMOTE_CONFIG != 0;
 
     let mut ack = HelloAck {
         status: ack::OK,
         version: 0,
-        capabilities: CAP_CONTROL | CAP_RESUME | CAP_PAUSE,
+        capabilities: CAP_CONTROL | CAP_RESUME | CAP_PAUSE | CAP_REMOTE_CONFIG,
         session_id: 0,
         resume_token: [0; TOKEN_LEN],
         msg: String::new(),
@@ -471,6 +522,9 @@ async fn handle_connection(
         })
         .await;
     let _ = events.send(ServerEvent::ClientConnected(peer)).await;
+    let _ = events
+        .send(ServerEvent::RemoteConfigSupported(supports_remote_config))
+        .await;
 
     // 2. Hilo de decodificación propio para esta conexión.
     let clock_offset_us = Arc::new(AtomicI64::new(NO_OFFSET));
@@ -485,7 +539,8 @@ async fn handle_connection(
 
     // 3. Estado inicial de transmisión tras el HelloAck.
     let mut sent_streaming: Option<bool> = None;
-    let mut pending_stream: Option<(u32, bool)> = None;
+    let mut sent_settings: Option<StreamSettings> = None;
+    let mut pending: HashMap<u32, PendingControl> = HashMap::new();
     let mut resume_deadline: Option<(Instant, u32)> = None;
     let mut video_since_resume = false;
     if supports_pause {
@@ -493,7 +548,18 @@ async fn handle_connection(
         let request_id =
             send_stream_control(&mut writer, request.streaming, &mut outgoing_seq).await?;
         sent_streaming = Some(request.streaming);
-        pending_stream = Some((request_id, request.streaming));
+        pending.insert(
+            request_id,
+            PendingControl {
+                op: if request.streaming {
+                    control_op::RESUME
+                } else {
+                    control_op::PAUSE
+                },
+                created: Instant::now(),
+                streaming: Some(request.streaming),
+            },
+        );
         if request.streaming {
             resume_deadline = Some((Instant::now() + RESUME_VIDEO_TIMEOUT, 0));
             video_since_resume = false;
@@ -512,9 +578,20 @@ async fn handle_connection(
             })
             .await;
     }
+    // Tras una reconexión se reenvía la configuración que eligió el usuario
+    // (§10.2): el móvil la conserva en memoria y puede haberse reiniciado.
+    let initial_request = *stream.borrow_and_update();
+    if supports_remote_config && let Some(settings) = initial_request.desired {
+        let config_id = send_video_config_control(&mut writer, settings, &mut outgoing_seq).await?;
+        let lens_id = send_lens_control(&mut writer, settings.lens, &mut outgoing_seq).await?;
+        track_settings(&mut pending, config_id, lens_id);
+        sent_settings = Some(settings);
+    }
 
     // 4. Bucle de streaming.
-    let mut config_signature: Option<(u16, u16, Vec<u8>, Vec<u8>)> = None;
+    // fps también entra en la firma: cambiar solo la tasa debe recrear el
+    // media type de la cámara virtual (no basta con reescalar frames).
+    let mut config_signature: Option<ConfigSignature> = None;
     let mut has_config = false;
     // Último frame recibido: un Pong sin vídeo reciente tiene un PTS viejo y
     // no sirve para estimar el desfase de relojes (§11.2).
@@ -595,23 +672,47 @@ async fn handle_connection(
                         break Ok(());
                     }
                     Payload::VideoConfig(cfg) => {
-                        let signature = (cfg.width, cfg.height, cfg.sps.clone(), cfg.pps.clone());
+                        let signature = (
+                            cfg.width,
+                            cfg.height,
+                            cfg.fps_num,
+                            cfg.fps_den,
+                            cfg.sps.clone(),
+                            cfg.pps.clone(),
+                        );
                         if config_signature.as_ref() != Some(&signature) {
-                            config_signature = Some(signature);
                             waiting_idr = true;
-                            // Un Resume cambia SPS/PPS: el desfase calculado con
-                            // frames anteriores ya no es válido.
-                            clock_offset_us.store(NO_OFFSET, Ordering::Relaxed);
-                            last_video_at = None;
                             queue.configure(cfg.clone());
                         }
+                        config_signature = Some(signature);
+                        // Un VideoConfig nuevo invalida el desfase anterior,
+                        // aunque solo cambie el bitrate o los fps.
+                        clock_offset_us.store(NO_OFFSET, Ordering::Relaxed);
+                        last_video_at = None;
                         has_config = true;
                         let fps = (u32::from(cfg.fps_num) / u32::from(cfg.fps_den).max(1)).max(1);
+                        // El móvil confirma el cambio de configuración con este
+                        // mensaje aunque su respuesta de control se pierda.
+                        let applied: Vec<u32> = pending
+                            .iter()
+                            .filter(|(_, control)| control.op == control_op::SET_VIDEO_CONFIG)
+                            .map(|(id, _)| *id)
+                            .collect();
+                        for id in applied {
+                            pending.remove(&id);
+                            let _ = events
+                                .send(ServerEvent::StreamConfigResult {
+                                    op: control_op::SET_VIDEO_CONFIG,
+                                    status: 0,
+                                })
+                                .await;
+                        }
                         let _ = events
                             .send(ServerEvent::VideoConfig {
                                 width: u32::from(cfg.width),
                                 height: u32::from(cfg.height),
                                 fps,
+                                bitrate_bps: cfg.bitrate_bps,
                             })
                             .await;
                         info!("video configurado: {}x{} @{} fps", cfg.width, cfg.height, fps);
@@ -689,17 +790,22 @@ async fn handle_connection(
                     }
                     Payload::Control(c) => {
                         if (msg.flags & FLAG_RESPONSE) != 0 {
-                            if let Some((id, wanted)) = pending_stream
-                                && id == c.request_id
-                            {
-                                pending_stream = None;
-                                let supported = c.status == 0;
-                                let _ = events
-                                    .send(ServerEvent::StreamState {
-                                        streaming: wanted,
-                                        supported,
-                                    })
-                                    .await;
+                            if let Some(control) = pending.remove(&c.request_id) {
+                                if let Some(wanted) = control.streaming {
+                                    let _ = events
+                                        .send(ServerEvent::StreamState {
+                                            streaming: wanted,
+                                            supported: c.status == 0,
+                                        })
+                                        .await;
+                                } else {
+                                    let _ = events
+                                        .send(ServerEvent::StreamConfigResult {
+                                            op: control.op,
+                                            status: c.status,
+                                        })
+                                        .await;
+                                }
                             }
                             continue;
                         }
@@ -755,13 +861,42 @@ async fn handle_connection(
                 {
                     if retries < MAX_RESUME_RETRIES {
                         let request_id = send_stream_control(&mut writer, true, &mut outgoing_seq).await?;
-                        pending_stream = Some((request_id, true));
+                        pending.insert(
+                            request_id,
+                            PendingControl {
+                                op: control_op::RESUME,
+                                created: Instant::now(),
+                                streaming: Some(true),
+                            },
+                        );
                         let backoff = RESUME_VIDEO_TIMEOUT * (1 << retries);
                         resume_deadline = Some((Instant::now() + backoff, retries + 1));
                         warn!("Resume sin vídeo; reintentando ({}/{MAX_RESUME_RETRIES})", retries + 1);
                     } else {
                         resume_deadline = None;
                         warn!("el teléfono no reanudó el vídeo tras varios intentos");
+                    }
+                }
+
+                // §10.3: un control sin respuesta se marca fallido pero no cierra.
+                let expired: Vec<(u32, u8, Option<bool>)> = pending
+                    .iter()
+                    .filter(|(_, control)| control.created.elapsed() >= CONTROL_TIMEOUT)
+                    .map(|(id, control)| (*id, control.op, control.streaming))
+                    .collect();
+                for (id, op, streaming) in expired {
+                    pending.remove(&id);
+                    if let Some(wanted) = streaming {
+                        let _ = events
+                            .send(ServerEvent::StreamState {
+                                streaming: wanted,
+                                supported: false,
+                            })
+                            .await;
+                    } else {
+                        let _ = events
+                            .send(ServerEvent::StreamConfigResult { op, status: 4 })
+                            .await;
                     }
                 }
             }
@@ -771,32 +906,62 @@ async fn handle_connection(
                     continue;
                 }
                 let request = *stream.borrow_and_update();
-                if sent_streaming == Some(request.streaming) {
+                let mut touched = false;
+                if sent_streaming != Some(request.streaming) {
+                    let request_id =
+                        send_stream_control(&mut writer, request.streaming, &mut outgoing_seq).await?;
+                    sent_streaming = Some(request.streaming);
+                    pending.insert(
+                        request_id,
+                        PendingControl {
+                            op: if request.streaming { control_op::RESUME } else { control_op::PAUSE },
+                            created: Instant::now(),
+                            streaming: Some(request.streaming),
+                        },
+                    );
+                    touched = true;
+                    if request.streaming {
+                        video_stamp = Instant::now();
+                        // El teléfono envía un VideoConfig nuevo; mientras tanto el
+                        // desfase anterior (de la pausa) no es válido.
+                        clock_offset_us.store(NO_OFFSET, Ordering::Relaxed);
+                        last_video_at = None;
+                        config_signature = None;
+                        waiting_idr = true;
+                        video_since_resume = false;
+                        resume_deadline = Some((Instant::now() + RESUME_VIDEO_TIMEOUT, 0));
+                    } else {
+                        resume_deadline = None;
+                    }
+                    let _ = events
+                        .send(ServerEvent::StreamState {
+                            streaming: request.streaming,
+                            supported: true,
+                        })
+                        .await;
+                }
+                if supports_remote_config && sent_settings != request.desired {
+                    if let Some(settings) = request.desired {
+                        let config_id =
+                            send_video_config_control(&mut writer, settings, &mut outgoing_seq).await?;
+                        let lens_id =
+                            send_lens_control(&mut writer, settings.lens, &mut outgoing_seq).await?;
+                        track_settings(&mut pending, config_id, lens_id);
+                        sent_settings = request.desired;
+                        touched = true;
+                        let _ = events
+                            .send(ServerEvent::StreamConfigResult {
+                                op: control_op::SET_VIDEO_CONFIG,
+                                status: CONTROL_PENDING, // la UI muestra «ACTUALIZANDO…»
+                            })
+                            .await;
+                    } else {
+                        sent_settings = None;
+                    }
+                }
+                if !touched {
                     continue;
                 }
-                let request_id = send_stream_control(&mut writer, request.streaming, &mut outgoing_seq).await?;
-                sent_streaming = Some(request.streaming);
-                pending_stream = Some((request_id, request.streaming));
-                if request.streaming {
-                    video_stamp = Instant::now();
-                    // El teléfono envía un VideoConfig nuevo; mientras tanto el
-                    // desfase anterior (de la pausa) no es válido.
-                    clock_offset_us.store(NO_OFFSET, Ordering::Relaxed);
-                    last_video_at = None;
-                    // El teléfono enviará un VideoConfig nuevo antes del IDR.
-                    config_signature = None;
-                    waiting_idr = true;
-                    video_since_resume = false;
-                    resume_deadline = Some((Instant::now() + RESUME_VIDEO_TIMEOUT, 0));
-                } else {
-                    resume_deadline = None;
-                }
-                let _ = events
-                    .send(ServerEvent::StreamState {
-                        streaming: request.streaming,
-                        supported: true,
-                    })
-                    .await;
             }
             changed = disconnect.changed(), if disconnect_alive => {
                 if changed.is_err() {
@@ -905,6 +1070,56 @@ where
     Ok(request_id)
 }
 
+/// `SetVideoConfig`: 12 bytes de datos (§10.2).
+async fn send_video_config_control<W>(
+    writer: &mut W,
+    settings: StreamSettings,
+    seq: &mut u32,
+) -> Result<u32>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let request_id = next_request_id();
+    let mut data = Vec::with_capacity(12);
+    data.extend_from_slice(&settings.width.to_le_bytes());
+    data.extend_from_slice(&settings.height.to_le_bytes());
+    data.extend_from_slice(&settings.fps.to_le_bytes());
+    data.extend_from_slice(&1u16.to_le_bytes());
+    data.extend_from_slice(&settings.bitrate_bps.to_le_bytes());
+    let control = Message::new(Payload::Control(Control {
+        op: control_op::SET_VIDEO_CONFIG,
+        status: 0,
+        request_id,
+        data,
+    }))
+    .with_seq(*seq);
+    *seq = seq.wrapping_add(1);
+    write_message(writer, &control).await?;
+    debug!(
+        "configuración remota: {}x{} @{} fps",
+        settings.width, settings.height, settings.fps
+    );
+    Ok(request_id)
+}
+
+/// `SetLens`: 1 byte (0 trasera, 1 frontal).
+async fn send_lens_control<W>(writer: &mut W, lens: u8, seq: &mut u32) -> Result<u32>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let request_id = next_request_id();
+    let control = Message::new(Payload::Control(Control {
+        op: control_op::SET_LENS,
+        status: 0,
+        request_id,
+        data: vec![lens],
+    }))
+    .with_seq(*seq);
+    *seq = seq.wrapping_add(1);
+    write_message(writer, &control).await?;
+    Ok(request_id)
+}
+
 async fn request_keyframe<W>(writer: &mut W, seq: &mut u32) -> Result<u32>
 where
     W: tokio::io::AsyncWrite + Unpin,
@@ -936,6 +1151,26 @@ where
         request_keyframe(writer, seq).await?;
     }
     Ok(())
+}
+
+fn track_settings(pending: &mut HashMap<u32, PendingControl>, config_id: u32, lens_id: u32) {
+    let now = Instant::now();
+    pending.insert(
+        config_id,
+        PendingControl {
+            op: control_op::SET_VIDEO_CONFIG,
+            created: now,
+            streaming: None,
+        },
+    );
+    pending.insert(
+        lens_id,
+        PendingControl {
+            op: control_op::SET_LENS,
+            created: now,
+            streaming: None,
+        },
+    );
 }
 
 fn next_request_id() -> u32 {

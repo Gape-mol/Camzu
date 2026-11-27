@@ -308,7 +308,8 @@ abierta tras un fallo de autenticación.
 | 1 | `0x0002` | `CONTROL` | MUST `1` |
 | 2 | `0x0004` | `RESUME` | MUST `1` |
 | 3 | `0x0008` | `PAUSE` | **sí** — acepta `Pause`/`Resume` (§10.2) |
-| 4–31 | — | — | reservado, `0` |
+| 4 | `0x0010` | `REMOTE_CONFIG` | **sí** — acepta `SetVideoConfig`/`SetLens` (§10.2) |
+| 5–31 | — | — | reservado, `0` |
 
 La capacidad efectiva es `caps_cliente AND caps_servidor`. Si el cliente no tiene `CONTROL`, el
 servidor no le envía `Control` (y si el audio no está en ambos, no se envía audio).
@@ -548,8 +549,10 @@ Payload sin datos: 8 bytes.
 | `0x01` | `RequestKeyframe` | desktop → teléfono | ninguno | **sí** |
 | `0x02` | `Pause` | desktop → teléfono | ninguno | **sí** |
 | `0x03` | `Resume` | desktop → teléfono | ninguno | **sí** |
-| `0x10`–`0x1F` | cámara (zoom, flash, lente) | desktop → teléfono | §16.2 | no |
-| `0x20`–`0x2F` | stream (bitrate, fps, resolución) | desktop → teléfono | §16.3 | no |
+| `0x12` | `SetLens` | desktop → teléfono | `lens_id u8` (`0` trasera, `1` frontal) | **sí** |
+| `0x20` | `SetVideoConfig` | desktop → teléfono | `width u16`, `height u16`, `fps_num u16`, `fps_den u16`, `bitrate_bps u32` (12 bytes) | **sí** |
+| `0x10`–`0x1F` | resto de cámara (zoom, flash) | desktop → teléfono | §16.2 | no |
+| `0x21`–`0x2F` | resto de stream | desktop → teléfono | §16.3 | no |
 
 `Pause` y `Resume` solo se envían si **ambos** anuncian `PAUSE` (`0x0008`). Un
 teléfono que no la anuncie responde `status = 1` y el desktop sigue transmitiendo
@@ -581,6 +584,14 @@ vcam_viewers > 0)`. Hasta que exista la cámara virtual, `vcam_viewers = 0`, as�
 que basta con estar en la página Transmisión con la ventana visible. Los
 cambios por navegación o minimizado se aplican en cuanto ocurren; el debounce de
 400 ms/2 s se activará cuando aparezca la detección de consumidores virtuales.
+
+**`SetVideoConfig` y `SetLens`** solo se envían si ambos anuncian `REMOTE_CONFIG` (`0x0010`).
+Siguen la semántica general de §10.3: idempotentes, con `request_id` y respuesta en ≤ 2 s.
+El móvil responde `status = 2` si la combinación no es compatible con su cámara/encoder y
+**no cambia nada**; el desktop conserva entonces la configuración anterior. Si acepta,
+reinicia cámara y encoder, emite un `VideoConfig` nuevo y un IDR. Un cambio de `fps` también
+cambia la firma de configuración del receptor, que debe recrear su cámara virtual.
+`bitrate_bps = 0` significa «automático» (lo elige el encoder del teléfono).
 
 ### 10.3 Semántica
 - Toda petición **espera respuesta** con el mismo `op`, `RESPONSE` y el mismo `request_id`.
@@ -862,17 +873,17 @@ Mismo framing, mensajes nuevos:
 |---:|---|---|
 | `0x10` | `SetZoom` | `zoom_x100 u16` (100 = 1.0×) |
 | `0x11` | `SetFlash` | `mode u8` (0 off, 1 torch, 2 auto) |
-| `0x12` | `SetLens` | `lens_id u8` (índice de cámara física) |
+| `0x12` | `SetLens` | **promovida a v0.3, ver §10.2** |
 | `0x13` | `SetFocusPoint` | `x u16`, `y u16` normalizados a 0..1000 |
 | `0x14` | `ListCapabilities` | respuesta: número de lentes, rango de zoom, resoluciones soportadas |
 
 ### 16.3 Control de stream
 | `op` | Nombre | Datos |
 |---:|---|---|
-| `0x20` | `SetVideoConfig` | `width u16`, `height u16`, `fps_num u16`, `fps_den u16`, `bitrate_bps u32` |
+| `0x20` | `SetVideoConfig` | **promovida a v0.3, ver §10.2** |
 
-`Pause` y `Resume` son las operaciones de control de stream de v0 y viven en §10.2; esta tabla
-queda reservada para ajustes paramétricos (bitrate, fps, resolución) de v1.
+`Pause`, `Resume`, `SetVideoConfig` y `SetLens` viven en §10.2; el resto de esta tabla queda
+reservado para futuras opciones de stream.
 
 El teléfono puede rechazar con `status = 2` si su encoder no soporta esa combinación; el desktop
 debe entonces quedarse con lo que ya había.
@@ -959,3 +970,4 @@ Receptor (desktop):
 | 2026-11-20 | **v0 (final)** | Magic `"PC"` → **`"CZ"`**; cabecera de **24 bytes** con `version`, `header_len` y `seq`; tipos renumerados (0 = inválido, `Hello` = 1 … `Bye` = 8); `HelloAck` con sesión y token de reanudación; `Control` con envelope y `RequestKeyframe`; `Ping`/`Pong` con medida de desfase; límites de tamaño, timeouts y tabla de errores; política de descarte y keyframes; QR y reconexión; audio y control de cámara reservados para v1 |
 | 2026-11-23 | **v0.1** | Bit 3 de capacidades pasa de `ADAPTIVE_BITRATE` (reservado) a **`PAUSE`**. Nuevas ops `Control`: **`Pause` (`0x02`)** y **`Resume` (`0x03`)**, idempotentes y sujetas a negociación. Estado inicial tras `HelloAck`, espera de 500 ms en el teléfono, reintento de `Resume` con backoff y `should_stream = !manual_pause && (preview_visible || vcam_viewers)`. Sin cambios en framing, tipos de mensaje ni política de descarte |
 | 2026-11-26 | **v0.2** | Desconexión coordinada: el móvil envía `Bye(NORMAL/APP_QUIT)` y el desktop `Bye(NORMAL/SHUTDOWN)` al cerrar la ventana. Se declara `INTERNAL (10)` y se definen motivos **terminales** (`NORMAL`, `APP_QUIT`, `SHUTDOWN`): invalidan `resume_token`, rotan el QR y desactivan el backoff. `CAMERA_ERROR` sigue siendo recuperable. Sin cambios en framing, tipos ni capacidades |
+| 2026-11-26 | **v0.3** | Bit 4 `REMOTE_CONFIG (0x0010)` y operaciones promovidas `SetLens (0x12, 1 byte)` y `SetVideoConfig (0x20, 12 bytes: w/h/fps_num/fps_den/bitrate)`. El móvil responde `status=2` si no admite la combinación. `fps` entra en la firma de `VideoConfig` para recrear la cámara virtual. Sin cambios en framing ni tipos de mensaje |

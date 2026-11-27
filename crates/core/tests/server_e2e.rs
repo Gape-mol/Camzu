@@ -15,10 +15,11 @@ use std::{
 use camzu_core::{
     Frame, FrameBuffer, PixelFormat, VirtualCamera,
     protocol::{
-        Bye, CAP_CONTROL, CAP_RESUME, Hello, Message, Payload, TOKEN_LEN, VideoConfig, ack, bye,
-        read_message, write_message,
+        Bye, CAP_CONTROL, CAP_PAUSE, CAP_REMOTE_CONFIG, CAP_RESUME, Control, FLAG_RESPONSE, Hello,
+        Message, Payload, TOKEN_LEN, VideoConfig, ack, bye, control_op, read_message,
+        write_message,
     },
-    server::{DisconnectOrigin, Server, ServerConfig, ServerEvent},
+    server::{DisconnectOrigin, Server, ServerConfig, ServerEvent, StreamSettings},
 };
 use tokio::{net::TcpStream, sync::mpsc, time::timeout};
 
@@ -599,4 +600,156 @@ async fn close_window_ack_waits_for_bye() {
     ack_rx
         .recv_timeout(Duration::from_millis(500))
         .expect("el servidor debía confirmar el cierre");
+}
+
+#[tokio::test]
+async fn remote_settings_flow_sends_controls_and_applies_video_config() {
+    let token = [0x71u8; TOKEN_LEN];
+    let server = Server::new(ServerConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        token,
+        device_name: "Camzu test".into(),
+    });
+    let handle = server.handle();
+    let (frames_tx, _frames_rx) = mpsc::channel(1);
+    let (events_tx, mut events_rx) = mpsc::channel(16);
+    tokio::spawn(server.run(frames_tx, events_tx));
+
+    let addr = loop {
+        let event = timeout(Duration::from_secs(2), events_rx.recv())
+            .await
+            .expect("timeout esperando Listening")
+            .expect("canal de eventos cerrado");
+        if let ServerEvent::Listening(addr) = event {
+            break addr;
+        }
+    };
+
+    let mut stream = TcpStream::connect(addr).await.expect("conectar");
+    let hello = Message::new(Payload::Hello(Hello {
+        auth_method: 0,
+        token,
+        session_id: 0,
+        min_version: 0,
+        max_version: 0,
+        capabilities: CAP_CONTROL | CAP_RESUME | CAP_PAUSE | CAP_REMOTE_CONFIG,
+        name: "test".into(),
+    }))
+    .with_seq(0);
+    write_message(&mut stream, &hello).await.expect("Hello");
+    let mut buf = Vec::new();
+    let ack = timeout(Duration::from_secs(2), read_message(&mut stream, &mut buf))
+        .await
+        .expect("timeout HelloAck")
+        .expect("leer HelloAck");
+    assert!(matches!(ack.payload, Payload::HelloAck(ref a) if a.status == ack::OK));
+    loop {
+        let event = timeout(Duration::from_secs(2), events_rx.recv())
+            .await
+            .expect("timeout esperando ClientConnected")
+            .expect("canal de eventos cerrado");
+        if matches!(event, ServerEvent::ClientConnected(_)) {
+            break;
+        }
+    }
+
+    handle.set_stream_settings(StreamSettings {
+        width: 1280,
+        height: 720,
+        fps: 30,
+        bitrate_bps: 4_000_000,
+        lens: 1,
+    });
+
+    let mut got_config = false;
+    let mut got_lens = false;
+    for _ in 0..10 {
+        let msg = timeout(Duration::from_secs(2), read_message(&mut stream, &mut buf))
+            .await
+            .expect("timeout esperando Control")
+            .expect("leer Control");
+        if let Payload::Control(c) = msg.payload {
+            if msg.flags & FLAG_RESPONSE != 0 {
+                continue;
+            }
+            let response = Message::new(Payload::Control(Control {
+                op: c.op,
+                status: 0,
+                request_id: c.request_id,
+                data: Vec::new(),
+            }))
+            .with_flags(FLAG_RESPONSE)
+            .with_seq(1);
+            write_message(&mut stream, &response)
+                .await
+                .expect("respuesta");
+            match c.op {
+                control_op::SET_VIDEO_CONFIG => {
+                    assert_eq!(c.data.len(), 12);
+                    assert_eq!(&c.data[0..2], &1280u16.to_le_bytes());
+                    assert_eq!(&c.data[2..4], &720u16.to_le_bytes());
+                    assert_eq!(&c.data[4..6], &30u16.to_le_bytes());
+                    assert_eq!(&c.data[8..12], &4_000_000u32.to_le_bytes());
+                    got_config = true;
+                }
+                control_op::SET_LENS => {
+                    assert_eq!(c.data, vec![1]);
+                    got_lens = true;
+                }
+                _ => {}
+            }
+        }
+        if got_config && got_lens {
+            break;
+        }
+    }
+    assert!(got_config, "no llegó SetVideoConfig");
+    assert!(got_lens, "no llegó SetLens");
+
+    let applied = Message::new(Payload::VideoConfig(VideoConfig {
+        codec: 1,
+        width: 1280,
+        height: 720,
+        fps_num: 30,
+        fps_den: 1,
+        bitrate_bps: 4_000_000,
+        rotation_deg: 0,
+        sps: vec![0x67, 0x00],
+        pps: vec![0x68, 0x00],
+    }))
+    .with_seq(2);
+    write_message(&mut stream, &applied)
+        .await
+        .expect("VideoConfig");
+
+    let mut saw_result = false;
+    let mut saw_bitrate = false;
+    for _ in 0..8 {
+        let event = timeout(Duration::from_secs(2), events_rx.recv())
+            .await
+            .expect("timeout esperando eventos")
+            .expect("canal de eventos cerrado");
+        match event {
+            ServerEvent::StreamConfigResult { op, status } => {
+                if status == 255 {
+                    // Evento interno «en vuelo»; esperamos el resultado real.
+                    continue;
+                }
+                assert_eq!(status, 0);
+                if op == control_op::SET_VIDEO_CONFIG {
+                    saw_result = true;
+                }
+            }
+            ServerEvent::VideoConfig { bitrate_bps, .. } => {
+                assert_eq!(bitrate_bps, 4_000_000);
+                saw_bitrate = true;
+            }
+            _ => {}
+        }
+        if saw_result && saw_bitrate {
+            break;
+        }
+    }
+    assert!(saw_result, "no se publicó el resultado del cambio");
+    assert!(saw_bitrate, "el evento VideoConfig no trajo el bitrate");
 }
