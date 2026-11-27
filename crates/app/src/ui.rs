@@ -8,7 +8,7 @@
 
 use std::{
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -29,8 +29,8 @@ use tracing::{debug, warn};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, GWL_STYLE, GWLP_WNDPROC, GetWindowLongPtrW, HWND_TOP, IsIconic,
     IsWindowVisible, IsZoomed, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOMOVE,
-    SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_NCACTIVATE, WM_NCCALCSIZE,
-    WM_SHOWWINDOW, WM_SIZE, WM_WINDOWPOSCHANGED, WS_CAPTION,
+    SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WM_NCACTIVATE,
+    WM_NCCALCSIZE, WM_SHOWWINDOW, WM_SIZE, WM_WINDOWPOSCHANGED, WS_CAPTION,
 };
 
 slint::include_modules!();
@@ -60,6 +60,23 @@ static ORIGINAL_PROC: std::sync::atomic::AtomicIsize = std::sync::atomic::Atomic
 /// El subclass marca este flag cuando cambia algo que afecta al marco o a la
 /// visibilidad; el timer de 1 s lo consume y hace el trabajo pesado.
 static WINDOW_DIRTY: AtomicBool = AtomicBool::new(true);
+/// Necesario para interceptar WM_CLOSE: Slint cierra el event loop antes de
+/// disparar `close-window`, así que Alt+F4 o el botón de Windows no avisaban al
+/// teléfono. Se rellena al crear la ventana.
+static SHUTDOWN_HANDLE: OnceLock<ServerHandle> = OnceLock::new();
+
+/// Cierre ordenado: el servidor escribe el `Bye` en su hilo y confirma por un
+/// canal interno. Nunca se espera en el hilo de la UI.
+fn begin_graceful_close(handle: ServerHandle) {
+    let (ack_tx, ack_rx) = mpsc::channel();
+    handle.request_shutdown(ack_tx);
+    let _ = std::thread::Builder::new()
+        .name("camzu-close".into())
+        .spawn(move || {
+            let _ = ack_rx.recv_timeout(Duration::from_millis(500));
+            let _ = slint::quit_event_loop();
+        });
+}
 
 /// Evita que Windows dibuje el área no cliente (la barra nativa que aparecía con Alt+Tab).
 unsafe extern "system" fn frameless_proc(
@@ -86,6 +103,13 @@ unsafe extern "system" fn frameless_proc(
             WM_NCCALCSIZE if wparam != 0 && IsZoomed(hwnd) == 0 => return 0,
             // lParam = -1: no repintar la barra al activar/desactivar.
             WM_NCACTIVATE => return CallWindowProcW(original, hwnd, msg, wparam, -1),
+            // No reenviar a Slint: su cierre por defecto no pasa por `close-window`.
+            WM_CLOSE => {
+                if let Some(handle) = SHUTDOWN_HANDLE.get() {
+                    begin_graceful_close(handle.clone());
+                    return 0;
+                }
+            }
             _ => {}
         }
         CallWindowProcW(original, hwnd, msg, wparam, lparam)
@@ -672,6 +696,7 @@ pub fn run(server: Server, ctx: UiContext) -> Result<()> {
     app.set_connection_mode(if ctx.usb { "USB" } else { "WiFi" }.into());
 
     let handle = server.handle();
+    let _ = SHUTDOWN_HANDLE.set(handle.clone());
     let bridge = Arc::new(UiBridge::new(
         app.as_weak(),
         handle.clone(),
@@ -856,19 +881,7 @@ pub fn run(server: Server, ctx: UiContext) -> Result<()> {
         }
     });
     let close_handle = handle.clone();
-    app.on_close_window(move || {
-        // No esperar en el hilo de la UI: el servidor escribe el `Bye` en su
-        // propio hilo y confirma por un canal interno. El timeout garantiza
-        // que la ventana siempre se cierra.
-        let (ack_tx, ack_rx) = mpsc::channel();
-        close_handle.request_shutdown(ack_tx);
-        let _ = std::thread::Builder::new()
-            .name("camzu-close".into())
-            .spawn(move || {
-                let _ = ack_rx.recv_timeout(Duration::from_millis(500));
-                let _ = slint::quit_event_loop();
-            });
-    });
+    app.on_close_window(move || begin_graceful_close(close_handle.clone()));
 
     // Primera actualización cuando el event loop ya está vivo.
     let kick = Arc::clone(&bridge);
