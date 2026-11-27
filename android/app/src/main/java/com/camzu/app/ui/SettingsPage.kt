@@ -1,9 +1,6 @@
 package com.camzu.app.ui
 
 import android.content.Context
-import android.graphics.ImageFormat
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraManager
 import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -25,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,80 +40,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.camzu.app.R
+import com.camzu.app.data.CameraOptions
+import com.camzu.app.data.CameraOptions.FpsOption
+import com.camzu.app.data.CameraOptions.ResolutionOption
 import com.camzu.app.data.SettingsStore
-
-/** Una resolución del diseño con su etiqueta secundaria y, si aplica, una insignia. */
-data class ResolutionOption(
-    val width: Int,
-    val height: Int,
-    val note: String,
-    val badge: String? = null,
-    val badgeColor: Color = CamzuColors.PinkLight,
-) {
-    val key get() = width to height
-    val label get() = "${width}×$height"
-}
-
-private val ALL_RESOLUTIONS = listOf(
-    ResolutionOption(3840, 2160, "4K · 16:9", "SOLO 30 FPS", CamzuColors.Lavender),
-    ResolutionOption(2560, 1440, "2K · 16:9"),
-    ResolutionOption(1920, 1080, "Full HD · 16:9", "RECOMENDADO", CamzuColors.PinkLight),
-    ResolutionOption(1280, 720, "HD · 16:9"),
-    ResolutionOption(960, 540, "qHD · 16:9"),
-    ResolutionOption(640, 480, "VGA · 4:3"),
-)
-
-private fun cameraIdFor(manager: CameraManager, front: Boolean): String? {
-    val wanted = if (front) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
-    return try {
-        manager.cameraIdList.firstOrNull {
-            manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == wanted
-        } ?: manager.cameraIdList.firstOrNull()
-    } catch (_: Exception) {
-        null
-    }
-}
-
-/** Resoluciones del diseño que el dispositivo realmente soporta con la lente elegida. */
-fun supportedResolutionOptions(context: Context, front: Boolean): List<ResolutionOption> {
-    val fallback = ALL_RESOLUTIONS.filter { it.width == 1280 }
-    val manager = context.getSystemService(CameraManager::class.java) ?: return fallback
-    return try {
-        val id = cameraIdFor(manager, front) ?: return fallback
-        val map = manager.getCameraCharacteristics(id)
-            .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-        val sizes = map?.getOutputSizes(ImageFormat.YUV_420_888)?.map { it.width to it.height }.orEmpty()
-        ALL_RESOLUTIONS.filter { it.key in sizes }.ifEmpty { fallback }
-    } catch (_: Exception) {
-        fallback
-    }
-}
-
-/** Una opción de FPS: `available` es false cuando el sensor no la admite (se muestra BLOQUEADO). */
-data class FpsOption(val fps: Int, val note: String, val available: Boolean, val recommended: Boolean = false)
-
-fun fpsOptions(context: Context, front: Boolean): List<FpsOption> {
-    val ranges = try {
-        val manager = context.getSystemService(CameraManager::class.java)
-        val id = manager?.let { cameraIdFor(it, front) }
-        if (manager != null && id != null) {
-            manager.getCameraCharacteristics(id)
-                .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                ?.map { it.lower to it.upper }.orEmpty()
-        } else {
-            emptyList()
-        }
-    } catch (_: Exception) {
-        emptyList()
-    }
-    fun supports(value: Int) = ranges.isEmpty() && value == 30 || ranges.any { value in it.first..it.second }
-    return listOf(
-        FpsOption(24, "Estilo cine", supports(24)),
-        FpsOption(30, "Equilibrado", supports(30) || ranges.isEmpty(), recommended = true),
-        FpsOption(60, "Más fluido · usa más batería", supports(60)),
-        FpsOption(120, "", supports(120)),
-    )
-}
+import com.camzu.app.data.StreamState
 
 @Composable
 fun SettingsPage(
@@ -126,9 +55,17 @@ fun SettingsPage(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
 
+    val remote = controlledByPc && StreamState.remoteControlled.value
     var size by remember { mutableStateOf(SettingsStore.resolution(context)) }
     var fps by remember { mutableStateOf(SettingsStore.fps(context)) }
     var camera by remember { mutableStateOf(SettingsStore.camera(context)) }
+    LaunchedEffect(remote, StreamState.width.value, StreamState.height.value, StreamState.fps.value, StreamState.camera.value) {
+        if (remote && StreamState.width.value > 0) {
+            size = StreamState.width.value to StreamState.height.value
+            fps = StreamState.fps.value
+            camera = StreamState.camera.value
+        }
+    }
     var language by remember { mutableStateOf(SettingsStore.language(context)) }
     var mic by remember { mutableStateOf(SettingsStore.flag(context, "mic", true)) }
     var noise by remember { mutableStateOf(SettingsStore.flag(context, "noise_reduction", true)) }
@@ -137,8 +74,8 @@ fun SettingsPage(
     var sheet by remember { mutableStateOf(0) } // 0 cerrada · 1 resolución · 2 FPS
 
     val front = camera == "front"
-    val resolutions = remember(front) { supportedResolutionOptions(context, front) }
-    val fpsList = remember(front) { fpsOptions(context, front) }
+    val resolutions = remember(front) { CameraOptions.supportedResolutionOptions(context, front) }
+    val fpsList = remember(front) { CameraOptions.fpsOptions(context, front) }
     val device = Build.MODEL ?: "tu cel"
 
     Column(

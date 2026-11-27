@@ -32,10 +32,14 @@ object Protocol {
     const val CAP_RESUME: Int = 0x0004
     /** Acepta Control(Pause) y Control(Resume) sin cerrar la sesión (§10.2). */
     const val CAP_PAUSE: Int = 0x0008
+    /** Acepta Control(SetVideoConfig) y Control(SetLens) (§10.2). */
+    const val CAP_REMOTE_CONFIG: Int = 0x0010
 
     const val CONTROL_REQUEST_KEYFRAME: Byte = 0x01
     const val CONTROL_PAUSE: Byte = 0x02
     const val CONTROL_RESUME: Byte = 0x03
+    const val CONTROL_SET_LENS: Byte = 0x12
+    const val CONTROL_SET_VIDEO_CONFIG: Byte = 0x20
 
     /** Motivos de `Bye` (§12.2 del protocolo). */
     const val BYE_NORMAL: Byte = 0

@@ -27,6 +27,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import com.camzu.app.data.CameraOptions
 import com.camzu.app.data.Protocol
 import com.camzu.app.data.SettingsStore
 import com.camzu.app.data.StreamState
@@ -34,6 +35,8 @@ import com.camzu.app.net.ProtocolCodec
 import java.io.DataInputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.PriorityBlockingQueue
@@ -108,6 +111,9 @@ class StreamService : Service() {
     private var streamHeight = VIDEO_HEIGHT
     private var streamFps = FPS
     private var streamFront = false
+    /** 0 = automático; si lo fija el PC, el recovery de bitrate no lo toca. */
+    @Volatile private var streamBitrate = 0
+    @Volatile private var lastRemoteChangeMs = 0L
     @Volatile private var ackStatus = -1
     /** PTS del último frame, en el reloj de la cámara (≠ reloj del sistema). */
     @Volatile private var lastFrameTimestampUs = 0L
@@ -179,6 +185,7 @@ class StreamService : Service() {
         }
         streamFps = SettingsStore.fps(this)
         streamFront = SettingsStore.camera(this) == "front"
+        streamBitrate = SettingsStore.bitrate(this)
         currentBitrate.set(targetBitrate())
         configSent = false
         acquireLocks()
@@ -209,7 +216,7 @@ class StreamService : Service() {
     private fun writerLoop() {
         while (running.get()) {
             val now = System.currentTimeMillis()
-            if (now - lastBitrateRecoveryMs >= BITRATE_RECOVERY_MS) {
+            if (streamBitrate == 0 && now - lastBitrateRecoveryMs >= BITRATE_RECOVERY_MS) {
                 lastBitrateRecoveryMs = now
                 val target = targetBitrate()
                 val current = currentBitrate.get()
@@ -565,7 +572,8 @@ class StreamService : Service() {
                         // Un CONTROL con flag RESPONSE es la respuesta a nuestro
                         // propio mensaje: no hay que volver a responderlo.
                         if (header.flags.toInt() and Protocol.FLAG_RESPONSE.toInt() != 0) continue
-                        val (op, requestId) = ProtocolCodec.controlFields(payload) ?: continue
+                        val request = ProtocolCodec.controlRequest(payload) ?: continue
+                        val op = request.op
                         val status = when (op) {
                             Protocol.CONTROL_REQUEST_KEYFRAME -> {
                                 Log.i(TAG, "Control RequestKeyframe recibido")
@@ -582,9 +590,11 @@ class StreamService : Service() {
                                 applyStreamControl(paused = false)
                                 0
                             }
+                            Protocol.CONTROL_SET_VIDEO_CONFIG -> applyRemoteVideoConfig(request.data)
+                            Protocol.CONTROL_SET_LENS -> applyRemoteLens(request.data)
                             else -> 1
                         }
-                        write(ProtocolCodec.controlResponse(op, status.toByte(), requestId, nextSeq()))
+                        write(ProtocolCodec.controlResponse(op, status.toByte(), request.requestId, nextSeq()))
                     }
                     Protocol.TYPE_BYE -> {
                         val (reason, text) = ProtocolCodec.byeFields(payload)
@@ -632,6 +642,66 @@ class StreamService : Service() {
                 if (!this.paused && running.get()) startCameraAndEncoder()
             }
         }
+    }
+
+    /** `SetVideoConfig`: valida contra la cámara y delega el rebind en el executor. */
+    private fun applyRemoteVideoConfig(data: ByteArray): Int {
+        if (data.size != 12) return 2
+        val buffer = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        val width = buffer.short.toInt() and 0xFFFF
+        val height = buffer.short.toInt() and 0xFFFF
+        val fps = buffer.short.toInt() and 0xFFFF
+        buffer.short // fps_den (siempre 1 en la UI; el encoder usa fps enteros)
+        val bitrate = buffer.int
+        if (width < 16 || height < 16 || fps !in 1..120 || bitrate !in 0..20_000_000) return 2
+        return applyRemoteSettings(width, height, fps, bitrate, streamFront)
+    }
+
+    /** `SetLens`: 0 trasera, 1 frontal. */
+    private fun applyRemoteLens(data: ByteArray): Int {
+        if (data.size != 1 || data[0].toInt() !in 0..1) return 2
+        val front = data[0].toInt() == 1
+        return applyRemoteSettings(streamWidth, streamHeight, streamFps, streamBitrate, front)
+    }
+
+    /**
+     * Serializa TODAS las mutaciones de cámara en `lifecycleExecutor` para que
+     * un `Pause`/`Resume` que llegue durante el rebind no deje el encoder liberado.
+     * Devuelve el `status` de la respuesta de control (§10.3).
+     */
+    private fun applyRemoteSettings(
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrate: Int,
+        front: Boolean,
+    ): Int {
+        val now = System.currentTimeMillis()
+        if (now - lastRemoteChangeMs < 1_000L) return 3 // ocupado: 1 cambio/s (§10.3)
+        val same = width == streamWidth && height == streamHeight && fps == streamFps &&
+            bitrate == streamBitrate && front == streamFront
+        if (same) return 0 // idempotente
+        if (!CameraOptions.lensAvailable(this, front)) return 2
+        if (!CameraOptions.supportsResolution(this, front, width, height)) return 2
+        if (!CameraOptions.supportsFps(this, front, fps)) return 2
+        lastRemoteChangeMs = now
+        lifecycleExecutor.execute {
+            if (!running.get()) return@execute
+            releaseCameraAndEncoder()
+            streamWidth = width
+            streamHeight = height
+            streamFps = fps
+            streamBitrate = bitrate
+            streamFront = front
+            SettingsStore.saveResolution(this, width, height)
+            SettingsStore.saveFps(this, fps)
+            SettingsStore.saveBitrate(this, bitrate)
+            SettingsStore.saveCamera(this, if (front) "front" else "back")
+            StreamState.onRemoteConfig(width, height, fps, bitrate, front)
+            if (!paused) startCameraAndEncoder()
+            Log.i(TAG, "Ajustes remotos aplicados: ${width}x$height @$fps fps, $bitrate bps")
+        }
+        return 0
     }
 
     private fun requestKeyframe() {
@@ -818,7 +888,9 @@ class StreamService : Service() {
     }
 
     /** Aproximación simple: 720p ≈ 2 Mbps, 1080p ≈ 4 Mbps (§3.4). */
-    private fun targetBitrate(): Int = if (streamWidth * streamHeight >= 1920 * 1080) {
+    private fun targetBitrate(): Int = if (streamBitrate > 0) {
+        streamBitrate
+    } else if (streamWidth * streamHeight >= 1920 * 1080) {
         4_000_000
     } else {
         BITRATE_BPS

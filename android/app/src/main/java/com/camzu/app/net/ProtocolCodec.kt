@@ -43,7 +43,10 @@ object ProtocolCodec {
         val payload = ByteBuffer.allocate(46 + name.size).order(ByteOrder.LITTLE_ENDIAN)
         payload.put(authMethod.toByte()).put(0).put(token).putInt(sessionId)
         payload.put(0).put(0)
-        payload.putInt(Protocol.CAP_CONTROL or Protocol.CAP_RESUME or Protocol.CAP_PAUSE)
+        payload.putInt(
+            Protocol.CAP_CONTROL or Protocol.CAP_RESUME or Protocol.CAP_PAUSE or
+                Protocol.CAP_REMOTE_CONFIG,
+        )
         payload.putShort(name.size.toShort()).put(name)
         return frame(Protocol.TYPE_HELLO, 0, seq, timestampUs, payload.array())
     }
@@ -141,6 +144,26 @@ object ProtocolCodec {
         if (payload.size < 12) return null
         val buffer = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
         return buffer.int to buffer.long
+    }
+
+    data class ControlRequest(
+        val op: Byte,
+        val status: Byte,
+        val requestId: Int,
+        val data: ByteArray,
+    )
+
+    /** Parsea la envelope de `Control` y expone los datos de la operación. */
+    fun controlRequest(payload: ByteArray): ControlRequest? {
+        if (payload.size < 8) return null
+        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+        val op = buffer.get()
+        val status = buffer.get()
+        buffer.short // reserved
+        val requestId = buffer.int
+        val data = ByteArray(payload.size - 8)
+        buffer.get(data)
+        return ControlRequest(op, status, requestId, data)
     }
 
     fun controlFields(payload: ByteArray): Pair<Byte, Int>? {

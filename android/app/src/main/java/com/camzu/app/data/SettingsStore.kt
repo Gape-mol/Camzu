@@ -9,6 +9,7 @@ object SettingsStore {
     private const val RESOLUTION = "resolution"
     private const val FPS = "fps"
     private const val CAMERA = "camera"
+    private const val BITRATE = "bitrate"
     private const val LANGUAGE = "language"
     private const val THEME = "theme"
 
@@ -44,6 +45,13 @@ object SettingsStore {
 
     fun saveCamera(context: Context, value: String) {
         prefs(context).edit().putString(CAMERA, value).apply()
+    }
+
+    /** 0 = automático (lo decide el encoder); el resto es bitrate objetivo en bps. */
+    fun bitrate(context: Context): Int = prefs(context).getInt(BITRATE, 0)
+
+    fun saveBitrate(context: Context, value: Int) {
+        prefs(context).edit().putInt(BITRATE, value).apply()
     }
 
     fun flag(context: Context, key: String, default: Boolean): Boolean =

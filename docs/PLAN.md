@@ -116,8 +116,9 @@ Diseño detallado en `docs/PLAN-CONTROL-REMOTO.md`. Hacer una parte a la vez, en
 - [x] B. Icono de launcher de Android por tema (Teal/Cherry/Lemon) con `activity-alias`.
       Compila; falta comprobar en el launcher que solo aparece un icono y que cambiar el tema
       durante una transmisión no corta el vídeo.
-- [ ] C. Cambios de resolución/fps/cámara/bitrate desde Ajustes: mostrar lo aplicado en
+- [x] C. Cambios de resolución/fps/cámara/bitrate desde Ajustes: mostrar lo aplicado en
       Transmisión y enviarlo al móvil vía `Control` (`SetVideoConfig`, `SetLens`).
+      Compila y pasan los tests e2e del flujo completo; falta la prueba manual con el teléfono.
 
 ## Criterios de "hecho" para cualquier tarea
 - Compila y los tests pasan (`cargo fmt`, `cargo clippy`, `cargo test`).
