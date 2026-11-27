@@ -95,8 +95,20 @@ class QrScannerActivity : ComponentActivity() {
     }
 
     private fun returnResult(value: String) {
-        setResult(RESULT_OK, Intent().putExtra(EXTRA_URI, value))
-        finish()
+        // ZXing abre la cámara con la API 1; el servicio usa CameraX (API 2).
+        // Si se inicia la transmisión antes de que se cierre, CameraService
+        // rechaza la conexión con «too many other clients connecting».
+        try {
+            barcodeView.pause()
+        } catch (_: Exception) {
+        }
+        barcodeView.postDelayed(
+            {
+                setResult(RESULT_OK, Intent().putExtra(EXTRA_URI, value))
+                finish()
+            },
+            600,
+        )
     }
 
     override fun onResume() {

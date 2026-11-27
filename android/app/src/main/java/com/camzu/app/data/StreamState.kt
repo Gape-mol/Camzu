@@ -1,5 +1,7 @@
 package com.camzu.app.data
 
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
@@ -45,8 +47,14 @@ object StreamState {
     }
 
     fun onStop(byPeer: Boolean = false) {
-        _streaming.value = false
         _disconnectedByPeer.value = byPeer
         _remoteControlled.value = false
+        // El servicio libera la cámara en el hilo principal justo después de
+        // avisar. Si la UI enlaza la vista previa local en el mismo instante,
+        // CameraX intenta abrir una cámara que aún está ocupada y sale negra.
+        Handler(Looper.getMainLooper()).postDelayed(
+            { _streaming.value = false },
+            500,
+        )
     }
 }

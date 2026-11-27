@@ -69,6 +69,8 @@ class StreamService : Service() {
     @Volatile private var inputSurface: Surface? = null
     @Volatile private var cameraProvider: ProcessCameraProvider? = null
     @Volatile private var cameraStarting = false
+    /** Invalida arranques de cámara en vuelo cuando se detiene o se reconfigura. */
+    private val cameraGeneration = AtomicInteger(0)
     /** El desktop pidió pausar: no se envían VideoFrame y la cámara está liberada. */
     @Volatile private var paused = false
     @Volatile private var wakeLock: PowerManager.WakeLock? = null
@@ -373,31 +375,10 @@ class StreamService : Service() {
         } catch (e: Exception) {
             Log.w(TAG, "Error cerrando socket", e)
         }
-        // La cámara usa la Surface del encoder: hay que desbindear primero para
-        // que CameraX deje de escribir en ella antes de liberarla.
-        mainHandler.post {
-            try {
-                cameraProvider?.unbindAll()
-            } catch (e: Exception) {
-                Log.w(TAG, "Error liberando cámara", e)
-            }
-            cameraProvider = null
-            try {
-                inputSurface?.release()
-            } catch (e: Exception) {
-                Log.w(TAG, "Error liberando surface", e)
-            }
-            inputSurface = null
-            try {
-                encoder?.let { codec ->
-                    codec.stop()
-                    codec.release()
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Error liberando encoder", e)
-            }
-            encoder = null
-        }
+        // Invalidar arranques pendientes antes de liberar: si el `getInstance`
+        // de CameraX termina justo después, no debe volver a enlazar la cámara.
+        cameraGeneration.incrementAndGet()
+        mainHandler.post { releaseCameraAndEncoderNow() }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
         StreamState.onStop(byPeer)
@@ -508,31 +489,39 @@ class StreamService : Service() {
         }
     }
 
+    /** Libera cámara y encoder. Debe llamarse en el hilo principal. */
+    private fun releaseCameraAndEncoderNow() {
+        FocusController.unregister()
+        try {
+            cameraProvider?.unbindAll()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error liberando cámara", e)
+        }
+        cameraProvider = null
+        try {
+            inputSurface?.release()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error liberando surface", e)
+        }
+        inputSurface = null
+        try {
+            encoder?.let { it.stop(); it.release() }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error liberando encoder", e)
+        }
+        encoder = null
+        cameraStarting = false
+        configSent = false
+    }
+
     /** Libera cámara y encoder antes de reintentar o al detener. */
     private fun releaseCameraAndEncoder() {
+        // Cualquier `startCameraAndEncoder` en vuelo debe abortar: su callback
+        // llega después y, si no se invalida, vuelve a enlazar la cámara.
+        cameraGeneration.incrementAndGet()
         val done = CountDownLatch(1)
         mainHandler.post {
-            FocusController.unregister()
-            try {
-                cameraProvider?.unbindAll()
-            } catch (e: Exception) {
-                Log.w(TAG, "Error liberando cámara", e)
-            }
-            cameraProvider = null
-            try {
-                inputSurface?.release()
-            } catch (e: Exception) {
-                Log.w(TAG, "Error liberando surface", e)
-            }
-            inputSurface = null
-            try {
-                encoder?.let { it.stop(); it.release() }
-            } catch (e: Exception) {
-                Log.w(TAG, "Error liberando encoder", e)
-            }
-            encoder = null
-            cameraStarting = false
-            configSent = false
+            releaseCameraAndEncoderNow()
             done.countDown()
         }
         try {
@@ -724,14 +713,26 @@ class StreamService : Service() {
      * de la cámara y el codec recibe exactamente el formato que espera.
      */
     private fun startCameraAndEncoder() {
-        if (encoder != null || cameraStarting || !running.get()) return
+        if (encoder != null || cameraStarting || !running.get() || stopRequested.get()) return
         cameraStarting = true
+        val generation = cameraGeneration.incrementAndGet()
         mainHandler.post {
             val future = ProcessCameraProvider.getInstance(applicationContext)
             future.addListener(
                 {
+                    // `getInstance` es asíncrono: durante la espera puede llegar
+                    // un Bye, un Pause o un cambio de ajustes. No enlazar cámara
+                    // si esta generación ya no es la vigente.
+                    if (!running.get() || stopRequested.get() || generation != cameraGeneration.get()) {
+                        cameraStarting = false
+                        return@addListener
+                    }
                     try {
                         val provider = future.get()
+                        if (!running.get() || stopRequested.get() || generation != cameraGeneration.get()) {
+                            cameraStarting = false
+                            return@addListener
+                        }
                         cameraProvider = provider
 
                         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -789,12 +790,22 @@ class StreamService : Service() {
                                 Log.d(TAG, "surface conectada: ${result.resultCode}")
                             }
                         }
+                        if (!running.get() || stopRequested.get() || generation != cameraGeneration.get()) {
+                            cameraGeneration.incrementAndGet()
+                            releaseCameraAndEncoderNow()
+                            return@addListener
+                        }
                         provider.unbindAll()
                         val camera: Camera = provider.bindToLifecycle(
                             lifecycleOwner,
                             if (streamFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA,
                             preview,
                         )
+                        if (!running.get() || stopRequested.get() || generation != cameraGeneration.get()) {
+                            cameraGeneration.incrementAndGet()
+                            releaseCameraAndEncoderNow()
+                            return@addListener
+                        }
                         // Enfoque al tocar: el punto se calcula sobre la vista
                         // previa y se aplica a la cámara que alimenta el encoder.
                         val display = (getSystemService(android.content.Context.WINDOW_SERVICE)

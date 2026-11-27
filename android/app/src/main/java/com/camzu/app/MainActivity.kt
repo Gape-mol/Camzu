@@ -10,6 +10,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Base64
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -150,6 +151,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private const val TAG = "CamzuMain"
 private const val PAGE_HOME = 0
 private const val PAGE_CAMERA = 1
 private const val PAGE_SETTINGS = 2
@@ -182,9 +184,11 @@ private fun CamzuApp(
     val scanLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
+        val uriText = result.data?.getStringExtra(QrScannerActivity.EXTRA_URI)
+        Log.i(TAG, "QR result=${result.resultCode} uri=${uriText?.take(48)}")
         if (result.resultCode == Activity.RESULT_OK) {
-            val uriText = result.data?.getStringExtra(QrScannerActivity.EXTRA_URI)
             parsePairUri(uriText)?.let { (h, p, t) ->
+                Log.i(TAG, "QR parseado: host=$h port=$p")
                 // Por USB el PC se alcanza a través de `adb reverse`, es decir, localhost.
                 host = if (pendingUsb) "127.0.0.1" else h
                 port = p.toString()
@@ -686,15 +690,31 @@ private data class PairConnection(val host: String, val port: Int, val token: By
 private fun parsePairUri(text: String?): PairConnection? {
     if (text.isNullOrBlank()) return null
     val uri = runCatching { Uri.parse(text) }.getOrNull() ?: return null
-    if (uri.scheme != "camzu" || uri.host != "pair") return null
-    if (uri.getQueryParameter("v") != "1") return null
+    if (uri.scheme != "camzu" || uri.host != "pair") {
+        Log.i(TAG, "QR parse: scheme=${uri.scheme} host=${uri.host}")
+        return null
+    }
+    if (uri.getQueryParameter("v") != "1") {
+        Log.i(TAG, "QR parse: v=${uri.getQueryParameter("v")}")
+        return null
+    }
     val host = uri.getQueryParameter("host") ?: return null
     val port = uri.getQueryParameter("port")?.toIntOrNull() ?: return null
     val tokenText = uri.getQueryParameter("token") ?: return null
+    Log.i(TAG, "QR parse: host=$host port=$port tokenLen=${tokenText.length}")
+    // El QR del desktop usa base64url SIN padding (43 caracteres para 32 bytes).
+    // Android no lo decodifica de forma fiable con NO_PADDING en decode: se
+    // rellena hasta múltiplo de 4 y se usa URL_SAFE.
+    val padded = tokenText + "=".repeat((4 - tokenText.length % 4) % 4)
     val bytes = runCatching {
-        Base64.decode(tokenText, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
-    }.getOrNull() ?: return null
-    if (bytes.size != Protocol.TOKEN_LEN) return null
+        Base64.decode(padded, Base64.URL_SAFE or Base64.NO_WRAP)
+    }.getOrNull().also {
+        if (it == null) Log.i(TAG, "QR parse: base64 inválido")
+    } ?: return null
+    if (bytes.size != Protocol.TOKEN_LEN) {
+        Log.i(TAG, "QR parse: tokenSize=${bytes.size}")
+        return null
+    }
     return PairConnection(host, port, bytes)
 }
 

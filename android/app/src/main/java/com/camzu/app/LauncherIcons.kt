@@ -26,7 +26,15 @@ object LauncherIcons {
             } else {
                 PackageManager.COMPONENT_ENABLED_STATE_DISABLED
             }
-            if (manager.getComponentEnabledSetting(component) != desired) {
+            // `DEFAULT` no es “desactivado”: el manifiesto habilita solo Teal.
+            // Comparar contra ENABLED provocaría un cambio de componente en cada
+            // arranque y puede recrear MainActivity (perdiendo resultados de
+            // ActivityResult como el del escáner QR).
+            val state = manager.getComponentEnabledSetting(component)
+            val effectivelyEnabled = state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+                (state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && index == DEFAULT_ALIAS)
+            val wantEnabled = desired == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            if (effectivelyEnabled != wantEnabled) {
                 manager.setComponentEnabledSetting(
                     component,
                     desired,
@@ -35,4 +43,6 @@ object LauncherIcons {
             }
         }
     }
+
+    private const val DEFAULT_ALIAS = 0
 }
