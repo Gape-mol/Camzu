@@ -18,7 +18,10 @@ use std::{
 use anyhow::{Context, Result};
 use camzu_core::{
     Frame,
-    server::{DisconnectOrigin, Server, ServerEvent, ServerHandle},
+    protocol::control_op,
+    server::{
+        CONTROL_PENDING, DisconnectOrigin, Server, ServerEvent, ServerHandle, StreamSettings,
+    },
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
@@ -220,6 +223,12 @@ struct BridgeInner {
     /// Consumidores de la cámara virtual; lo publica el backend y lo sondea el
     /// timer de 1 s.
     vcam_viewers: u32,
+    /// Última configuración confirmada por el móvil, para revertir los selectores
+    /// si el teléfono rechaza un cambio.
+    applied_res: i32,
+    applied_fps: i32,
+    applied_lens: i32,
+    applied_bitrate: i32,
 }
 
 pub struct UiBridge {
@@ -248,6 +257,10 @@ impl UiBridge {
                 window_visible: true,
                 manual_pause: false,
                 vcam_viewers: 0,
+                applied_res: 2,
+                applied_fps: 1,
+                applied_lens: 0,
+                applied_bitrate: 0,
             })),
         };
         bridge.apply_interest();
@@ -399,6 +412,62 @@ impl UiBridge {
     }
 }
 
+// Los selectores de `main.slint` y el payload de `SetVideoConfig` comparten
+// índices. Estas funciones son la única traducción entre ambos.
+fn resolution_for(index: i32) -> (u16, u16) {
+    match index.clamp(0, 3) {
+        0 => (3840, 2160),
+        1 => (1920, 1080),
+        2 => (1280, 720),
+        _ => (640, 480),
+    }
+}
+
+fn resolution_index(width: u32, height: u32) -> i32 {
+    match (width, height) {
+        (3840, 2160) => 0,
+        (1280, 720) => 2,
+        (640, 480) => 3,
+        _ => 1,
+    }
+}
+
+fn fps_for(index: i32) -> u16 {
+    match index.clamp(0, 2) {
+        0 => 24,
+        2 => 60,
+        _ => 30,
+    }
+}
+
+fn fps_index(fps: u32) -> i32 {
+    match fps {
+        24 => 0,
+        60 => 2,
+        _ => 1,
+    }
+}
+
+fn bitrate_for(index: i32) -> u32 {
+    match index.clamp(0, 4) {
+        1 => 2_000_000,
+        2 => 4_000_000,
+        3 => 8_000_000,
+        4 => 12_000_000,
+        _ => 0,
+    }
+}
+
+fn bitrate_index(bps: u32) -> i32 {
+    match bps {
+        0..=1_499_999 => 0,
+        1_500_000..=2_999_999 => 1,
+        3_000_000..=5_999_999 => 2,
+        6_000_000..=9_999_999 => 3,
+        _ => 4,
+    }
+}
+
 fn apply_events(
     app: &App,
     state: &Arc<Mutex<BridgeInner>>,
@@ -448,10 +517,88 @@ fn apply_events(
             ServerEvent::DecodeError(err) => {
                 app.set_status_text(format!("Error de vídeo: {err}").into());
             }
-            ServerEvent::VideoConfig { width, height, fps } => {
+            ServerEvent::VideoConfig {
+                width,
+                height,
+                fps,
+                bitrate_bps,
+            } => {
                 app.set_resolution(format!("{width}x{height}").into());
                 app.set_source_fps(fps.to_string().into());
                 app.set_fps_value(fps as i32);
+                let mbps = bitrate_bps as f32 / 1_000_000.0;
+                app.set_bitrate_label(if bitrate_bps == 0 {
+                    "AUTO".into()
+                } else {
+                    format!("{mbps:.0} Mbps").into()
+                });
+                let applied = (
+                    resolution_index(width, height),
+                    fps_index(fps),
+                    bitrate_index(bitrate_bps),
+                );
+                if let Ok(mut inner) = state.lock() {
+                    inner.applied_res = applied.0;
+                    inner.applied_fps = applied.1;
+                    inner.applied_bitrate = applied.2;
+                }
+                // Mientras un cambio está en vuelo no sobrescribimos lo que el
+                // usuario acaba de elegir con el VideoConfig anterior.
+                if !app.get_config_pending() {
+                    app.set_res_index(applied.0);
+                    app.set_fps_index(applied.1);
+                    app.set_bitrate_index(applied.2);
+                }
+            }
+            ServerEvent::RemoteConfigSupported(supported) => {
+                app.set_remote_config_supported(supported);
+                if !supported {
+                    app.set_settings_feedback("El teléfono no admite cambios de vídeo".into());
+                }
+            }
+            ServerEvent::StreamConfigResult { op, status } => {
+                if status == CONTROL_PENDING {
+                    app.set_config_pending(true);
+                    app.set_settings_feedback("".into());
+                } else {
+                    app.set_config_pending(false);
+                    if status == 0 {
+                        app.set_settings_feedback("".into());
+                        if op == control_op::SET_LENS {
+                            app.set_lens_label(if app.get_lens_index() == 1 {
+                                "Frontal".into()
+                            } else {
+                                "Trasera".into()
+                            });
+                            if let Ok(mut inner) = state.lock() {
+                                inner.applied_lens = app.get_lens_index();
+                            }
+                        }
+                    } else {
+                        let applied = match state.lock() {
+                            Ok(inner) => (
+                                inner.applied_res,
+                                inner.applied_fps,
+                                inner.applied_lens,
+                                inner.applied_bitrate,
+                            ),
+                            Err(poisoned) => {
+                                let inner = poisoned.into_inner();
+                                (
+                                    inner.applied_res,
+                                    inner.applied_fps,
+                                    inner.applied_lens,
+                                    inner.applied_bitrate,
+                                )
+                            }
+                        };
+                        app.set_res_index(applied.0);
+                        app.set_fps_index(applied.1);
+                        app.set_lens_index(applied.2);
+                        app.set_bitrate_index(applied.3);
+                        app.set_settings_feedback("El teléfono no admitió el cambio".into());
+                    }
+                }
             }
             ServerEvent::Device { name } => {
                 app.set_device_name(name.into());
@@ -591,22 +738,29 @@ pub fn run(server: Server, ctx: UiContext) -> Result<()> {
     let saved = crate::settings::load();
     app.global::<Palette>().set_theme(saved.theme);
     app.global::<Palette>().set_mascot(saved.mascot);
+    app.set_res_index(saved.res_index);
+    app.set_fps_index(saved.fps_index);
+    app.set_lens_index(saved.lens_index);
+    app.set_bitrate_index(saved.bitrate_index);
+    app.set_lens_label(if saved.lens_index == 1 {
+        "Frontal".into()
+    } else {
+        "Trasera".into()
+    });
     let theme_ui = app.as_weak();
     app.on_theme_changed(move |theme| {
-        if let Some(ui) = theme_ui.upgrade() {
-            crate::settings::save(crate::settings::Settings {
-                theme,
-                mascot: ui.global::<Palette>().get_mascot(),
-            });
+        if theme_ui.upgrade().is_some() {
+            let mut current = crate::settings::load();
+            current.theme = theme;
+            crate::settings::save(current);
         }
     });
     let mascot_ui = app.as_weak();
     app.on_mascot_changed(move |mascot| {
-        if let Some(ui) = mascot_ui.upgrade() {
-            crate::settings::save(crate::settings::Settings {
-                theme: ui.global::<Palette>().get_theme(),
-                mascot,
-            });
+        if mascot_ui.upgrade().is_some() {
+            let mut current = crate::settings::load();
+            current.mascot = mascot;
+            crate::settings::save(current);
         }
     });
 
@@ -617,6 +771,35 @@ pub fn run(server: Server, ctx: UiContext) -> Result<()> {
         if let Some(ui) = pause_ui.upgrade() {
             ui.set_paused(paused);
         }
+    });
+
+    let settings_handle = handle.clone();
+    let settings_ui = app.as_weak();
+    app.on_stream_settings_changed(move || {
+        let Some(ui) = settings_ui.upgrade() else {
+            return;
+        };
+        let res = ui.get_res_index();
+        let fps = ui.get_fps_index();
+        let lens = ui.get_lens_index();
+        let bitrate = ui.get_bitrate_index();
+        let (width, height) = resolution_for(res);
+        let settings = StreamSettings {
+            width,
+            height,
+            fps: fps_for(fps),
+            bitrate_bps: bitrate_for(bitrate),
+            lens: lens as u8,
+        };
+        settings_handle.set_stream_settings(settings);
+        ui.set_config_pending(true);
+        ui.set_settings_feedback("".into());
+        let mut saved = crate::settings::load();
+        saved.res_index = res;
+        saved.fps_index = fps;
+        saved.lens_index = lens;
+        saved.bitrate_index = bitrate;
+        crate::settings::save(saved);
     });
 
     // Timer de 1 s: solo actúa si el subclass marcó la ventana como sucia.

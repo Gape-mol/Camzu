@@ -577,6 +577,12 @@ export component App inherits Window {
     in property <string> bitrate-value: "0";
     in property <float> bitrate-number: 0;
     in property <int> fps-value: 0;
+    // Configuración realmente aplicada por el teléfono (lo anuncia VideoConfig).
+    in property <string> bitrate-label: "—";
+    in property <string> lens-label: "—";
+    in property <bool> remote-config-supported: false;
+    in property <bool> config-pending: false;
+    in property <string> settings-feedback: "";
     in property <image> qr-image;
     in property <bool> has-qr: false;
     in property <string> pair-token: "";
@@ -616,6 +622,8 @@ export component App inherits Window {
     callback theme-changed(int);
     callback mascot-changed(int);
     callback reset-pairing();
+    // Ajustes de vídeo: el backend envía la configuración pedida al teléfono.
+    callback stream-settings-changed();
 
     // Al conectar se pasa de Inicio a Transmisión; al desconectar, de vuelta a Inicio.
     changed connected => {
@@ -873,9 +881,21 @@ export component App inherits Window {
                     }
                     Chip {
                         x: 268px; y: 145px;
-                        text: root.resolution + " · " + root.fps + " FPS";
+                        text: root.resolution + " · " + root.fps + " FPS · " + root.bitrate-label + " · " + root.lens-label;
                         fill: Palette.yellow;
-                        visible: root.connected;
+                        visible: root.connected && !root.config-pending;
+                    }
+                    Chip {
+                        x: 268px; y: 145px;
+                        text: "ACTUALIZANDO…";
+                        fill: Palette.lavender;
+                        visible: root.connected && root.config-pending;
+                    }
+                    if root.settings-feedback != "": Text {
+                        font-family: "Silkscreen"; vertical-alignment: center;
+                        x: 268px; y: 176px; height: 14px;
+                        text: root.settings-feedback;
+                        font-size: 11px; color: Palette.danger;
                     }
                     Chip { x: 688px - self.width; y: 145px; text: "EN VIVO"; fill: Palette.pink-light; visible: root.connected && !root.paused; }
                     Chip { x: 688px - self.width; y: 145px; text: "PAUSADO"; fill: Palette.yellow; visible: root.connected && root.paused; }
@@ -952,23 +972,26 @@ export component App inherits Window {
                         RowLabel { x: 19px; y: parent.r0 + 7px; text: "Resolución"; }
                         Selector {
                             x: 175px; y: parent.r0;
-                            enabled: root.connected;
+                            enabled: root.connected && root.remote-config-supported;
                             options: ["3840x2160", "1920x1080", "1280x720", "640x480"];
                             selected <=> root.res-index;
+                            picked(i) => { root.res-index = i; root.stream-settings-changed(); }
                         }
                         RowLabel { x: 19px; y: parent.r0 + 53px; text: "FPS"; }
                         Selector {
                             x: 175px; y: parent.r0 + 46px;
-                            enabled: root.connected;
+                            enabled: root.connected && root.remote-config-supported;
                             options: ["24", "30", "60"];
                             selected <=> root.fps-index;
+                            picked(i) => { root.fps-index = i; root.stream-settings-changed(); }
                         }
                         RowLabel { x: 19px; y: parent.r0 + 99px; text: "Cámara"; }
                         Selector {
                             x: 175px; y: parent.r0 + 92px;
-                            enabled: root.connected;
+                            enabled: root.connected && root.remote-config-supported;
                             options: ["Trasera", "Frontal"];
                             selected <=> root.lens-index;
+                            picked(i) => { root.lens-index = i; root.stream-settings-changed(); }
                         }
                     }
 
@@ -1017,8 +1040,10 @@ export component App inherits Window {
                             RowLabel { x: 19px; y: 196px; text: "Bitrate"; }
                             Selector {
                                 x: 175px; y: 189px;
+                                enabled: root.connected && root.remote-config-supported;
                                 options: ["Auto", "2 Mbps", "4 Mbps", "8 Mbps", "12 Mbps"];
                                 selected <=> root.bitrate-index;
+                                picked(i) => { root.bitrate-index = i; root.stream-settings-changed(); }
                             }
                             PixelButton {
                                 x: 19px; y: 235px; width: 306px; height: 41px;
