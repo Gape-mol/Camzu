@@ -23,7 +23,7 @@ No se usa WebRTC: en LAN/USB un protocolo propio estilo scrcpy es más simple y 
 
 El decodificador usa `ffmpeg-next`, que necesita dos dependencias nativas:
 
-1. **FFmpeg 8.1 compartido** (BtbN builds). Se usa 8.1, no `master`: las cabeceras de `master` son más nuevas que los bindings del crate.
+1. **FFmpeg 8.1 compartido, variante LGPL** (BtbN builds, `ffmpeg-n8.1-latest-win64-lgpl-shared-8.1`). Se usa 8.1, no `master`: las cabeceras de `master` son más nuevas que los bindings del crate. La variante `gpl` también compila, pero no debe incluirse en instaladores (ver [THIRD_PARTY.md](THIRD_PARTY.md)).
 2. **LLVM/libclang**, porque `ffmpeg-sys-next` genera bindings con `bindgen`.
 
 Coloca ambos en `.tools/` (ignorado por Git) y ejecuta:
@@ -103,3 +103,7 @@ El botón **«Ajustes»** permite elegir resolución y FPS (detectados de la cá
 1. Lee `AGENTS.md` y `docs/PLAN.md`; trabaja solo en el hito activo.
 2. Cambios pequeños y verificables; compila después de cada cambio.
 3. Antes de dar una tarea por terminada: `cargo fmt`, `cargo clippy` y `cargo test`.
+
+## Licencia
+
+Camzu se distribuye bajo la licencia [MIT](LICENSE). Las dependencias de terceros y sus licencias están en [THIRD_PARTY.md](THIRD_PARTY.md).
