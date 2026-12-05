@@ -666,13 +666,13 @@ class StreamService : Service() {
         front: Boolean,
     ): Int {
         val now = System.currentTimeMillis()
-        if (now - lastRemoteChangeMs < 1_000L) return 3 // ocupado: 1 cambio/s (§10.3)
         val same = width == streamWidth && height == streamHeight && fps == streamFps &&
             bitrate == streamBitrate && front == streamFront
-        if (same) return 0 // idempotente
+        if (same) return 0 // idempotente (antes del límite de ritmo: un reintento no es un error)
+        if (now - lastRemoteChangeMs < 1_000L) return 3 // ocupado: 1 cambio/s (§10.3)
         if (!CameraOptions.lensAvailable(this, front)) return 2
         if (!CameraOptions.supportsResolution(this, front, width, height)) return 2
-        if (!CameraOptions.supportsFps(this, front, fps)) return 2
+        if (!CameraOptions.supportsFps(this, front, width, height, fps)) return 2
         lastRemoteChangeMs = now
         lifecycleExecutor.execute {
             if (!running.get()) return@execute

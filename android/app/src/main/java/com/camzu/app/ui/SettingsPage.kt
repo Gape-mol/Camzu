@@ -75,7 +75,7 @@ fun SettingsPage(
 
     val front = camera == "front"
     val resolutions = remember(front) { CameraOptions.supportedResolutionOptions(context, front) }
-    val fpsList = remember(front) { CameraOptions.fpsOptions(context, front) }
+    val fpsList = remember(front, size) { CameraOptions.fpsOptions(context, front, size.first, size.second) }
     val device = Build.MODEL ?: "tu cel"
 
     Column(
@@ -110,6 +110,12 @@ fun SettingsPage(
                     {
                         camera = it
                         SettingsStore.saveCamera(context, it)
+                        // Cada lente tiene sus propias resoluciones y fps máximos.
+                        val (w, h, f) = CameraOptions.clamp(context, it == "front", size.first, size.second, fps)
+                        size = w to h
+                        fps = f
+                        SettingsStore.saveResolution(context, w, h)
+                        SettingsStore.saveFps(context, f)
                         onChanged()
                     },
                     enabled = !controlledByPc,
@@ -171,6 +177,12 @@ fun SettingsPage(
                     onClick = {
                         size = option.key
                         SettingsStore.saveResolution(context, option.width, option.height)
+                        // Si el fps actual no existe a esta resolución, baja al más alto disponible.
+                        val (_, _, f) = CameraOptions.clamp(context, front, option.width, option.height, fps)
+                        if (f != fps) {
+                            fps = f
+                            SettingsStore.saveFps(context, f)
+                        }
                         onChanged()
                     },
                 )
