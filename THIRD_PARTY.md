@@ -1,35 +1,34 @@
-# Software de terceros
+# Third-party software
 
-Camzu es software MIT (ver [LICENSE](LICENSE)). Este documento resume las
-dependencias que requieren un aviso especial al distribuir binarios.
+Camzu is MIT-licensed software (see [LICENSE](LICENSE)). This document summarizes
+the dependencies that require special notices when distributing binaries.
 
 ## FFmpeg
 
-- **Uso:** decodificación H.264 (`libavcodec`), conversión y escalado de color
-  (`libswscale`) y utilidades (`libavutil`, `libswresample`), enlazados de forma
-  dinámica (DLL) a través del crate `ffmpeg-next`.
-- **Licencia:** LGPL 2.1 o posterior, siempre que se use una build **LGPL**.
-- **Sitio y código fuente:** <https://ffmpeg.org/>
-- **Build recomendada para Windows:** BtbN, `ffmpeg-n8.1-latest-win64-lgpl-shared-8.1`
+- **Usage:** H.264 decoding (`libavcodec`), color conversion and scaling
+  (`libswscale`) and utilities (`libavutil`, `libswresample`), dynamically linked
+  (DLLs) through the `ffmpeg-next` crate.
+- **License:** LGPL 2.1 or later, as long as an **LGPL** build is used.
+- **Website and source code:** <https://ffmpeg.org/>
+- **Recommended Windows build:** BtbN, `ffmpeg-n8.1-latest-win64-lgpl-shared-8.1`
   (<https://github.com/BtbN/FFmpeg-Builds>).
 
-### Reglas para instaladores y releases
+### Rules for installers and releases
 
-1. Distribuir **solo builds LGPL** de FFmpeg. Las builds `gpl` incluyen
-   componentes GPL y obligarían a cumplir la GPL en el paquete completo.
-2. Mantener las DLL de FFmpeg como bibliotecas compartidas separadas (no
-   enlazarlas estáticamente al ejecutable) para que el usuario pueda sustituirlas.
-3. Incluir en el instalador el texto de la licencia LGPL de FFmpeg (viene en la
-   carpeta de la build como `LICENSE.txt`) y este archivo.
-4. Indicar la versión exacta usada y dónde obtener su código fuente
+1. Distribute **LGPL builds only**. `gpl` builds include GPL components and would
+   require complying with the GPL for the whole package.
+2. Keep the FFmpeg DLLs as separate shared libraries (do not link them statically
+   into the executable) so users can replace them.
+3. Include in the installer the FFmpeg LGPL license text (shipped in the build
+   folder as `LICENSE.txt`) and this file.
+4. State the exact version used and where to get its source code
    (<https://ffmpeg.org/download.html>).
-5. Camzu no usa codificadores de FFmpeg (como `libx264`): el teléfono codifica
-   y el PC solo decodifica. Si algún día se añade un codificador GPL, hay que
-   revisar esta política.
+5. Camzu does not use FFmpeg encoders (such as `libx264`): the phone encodes and
+   the PC only decodes. If a GPL encoder is ever added, this policy must be reviewed.
 
-## Otras dependencias
+## Other dependencies
 
-Las dependencias de Rust y de Android (Gradle) usan licencias permisivas
-(MIT, Apache-2.0, BSD) salvo que su propio paquete indique lo contrario. Antes de
-cada release conviene regenerar la lista con `cargo about` o `cargo deny check licenses`
-y revisar las bibliotecas de Android (CameraX, ZXing, etc.).
+Rust and Android (Gradle) dependencies use permissive licenses (MIT, Apache-2.0,
+BSD) unless their own package states otherwise. Before each release, regenerate
+the list with `cargo about` or `cargo deny check licenses` and review the Android
+libraries (CameraX, ZXing, etc.).
