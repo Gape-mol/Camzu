@@ -181,12 +181,14 @@ class StreamService : Service() {
         stopRequested.set(false)
         peerClosed = false
         StreamState.onStart()
-        SettingsStore.resolution(this).let { (w, h) ->
-            streamWidth = w
-            streamHeight = h
-        }
-        streamFps = SettingsStore.fps(this)
         streamFront = SettingsStore.camera(this) == "front"
+        // Los ajustes guardados pueden no existir en esta lente (p. ej. 120 fps
+        // guardados antes de validar por resolución): se ajustan al arrancar.
+        val (savedW, savedH) = SettingsStore.resolution(this)
+        val (w, h, fps) = CameraOptions.clamp(this, streamFront, savedW, savedH, SettingsStore.fps(this))
+        streamWidth = w
+        streamHeight = h
+        streamFps = fps
         streamBitrate = SettingsStore.bitrate(this)
         currentBitrate.set(targetBitrate())
         configSent = false
