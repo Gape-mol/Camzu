@@ -19,10 +19,14 @@ mod device;
 
 use device::DeviceHandle;
 
-/// Resolución con la que se registra el dispositivo antes de que llegue el
-/// primer `VideoConfig` del teléfono.
-const DEFAULT_WIDTH: u32 = 1280;
-const DEFAULT_HEIGHT: u32 = 720;
+/// Formato fijo de la cámara virtual. Discord, OBS y compañía negocian el
+/// media type una sola vez al abrir la cámara; si el dispositivo se volviera a
+/// registrar (o el anillo cambiara de tamaño) cada vez que el teléfono cambia
+/// de resolución o fps, se quedarían congelados hasta reabrirla. Por eso el
+/// dispositivo y el anillo son siempre 1920x1080 a 30 fps y el decodificador
+/// escala cualquier stream a ese tamaño.
+const DEFAULT_WIDTH: u32 = 1920;
+const DEFAULT_HEIGHT: u32 = 1080;
 const DEFAULT_FPS: u32 = 30;
 
 /// Cámara virtual de Windows.
@@ -115,7 +119,6 @@ impl WindowsVirtualCamera {
             writer,
             width,
             height,
-            fps,
         });
         info!(
             "cámara virtual: anillo NV12 {width}x{height} a {fps} fps en {}",
@@ -132,7 +135,6 @@ struct State {
     writer: RingWriter,
     width: u32,
     height: u32,
-    fps: u32,
 }
 
 impl VirtualCamera for WindowsVirtualCamera {
@@ -141,21 +143,15 @@ impl VirtualCamera for WindowsVirtualCamera {
     }
 
     fn start(&mut self, width: u32, height: u32, fps: u32) -> Result<()> {
-        let changed = self
-            .state
-            .as_ref()
-            .is_none_or(|state| state.width != width || state.height != height || state.fps != fps);
-        if !changed {
-            return Ok(());
+        // El formato de la cámara no depende del stream: solo se garantiza que
+        // el anillo existe. Cambiar resolución/fps/lente en el teléfono no
+        // toca el dispositivo registrado.
+        if self.state.is_none() {
+            self.ensure_ring(DEFAULT_WIDTH, DEFAULT_HEIGHT, DEFAULT_FPS)?;
         }
-        self.ensure_ring(width, height, fps)?;
-        // El media type anunciado al dispositivo es fijo; con otra resolución
-        // hay que retirar y volver a registrar la cámara. Es raro y cuesta cero
-        // en régimen permanente.
-        if self.enabled {
-            self.device = None;
-            self.device = Some(device::register_device(width, height, fps)?);
-        }
+        debug!(
+            "stream {width}x{height}@{fps} -> cámara virtual fija {DEFAULT_WIDTH}x{DEFAULT_HEIGHT}"
+        );
         Ok(())
     }
 
@@ -165,10 +161,10 @@ impl VirtualCamera for WindowsVirtualCamera {
         height: u32,
         timestamp_us: u64,
     ) -> Option<FrameBuffer<'_>> {
+        // El tamaño pedido es el del stream; el anillo es fijo y el
+        // decodificador escala al tamaño del buffer devuelto.
+        let _ = (width, height);
         let state = self.state.as_mut()?;
-        if state.width != width || state.height != height {
-            return None;
-        }
         let ring = state.writer.begin(timestamp_us)?;
         Some(FrameBuffer {
             width: ring.width,
@@ -219,9 +215,11 @@ impl VirtualCamera for WindowsVirtualCamera {
     }
 
     fn stop(&mut self) -> Result<()> {
-        if self.state.take().is_some() {
-            debug!("cámara virtual detenida");
-        }
+        // El anillo y el dispositivo se conservan: el media source muestra la
+        // imagen de espera cuando dejan de llegar frames (STALE_AFTER) y el
+        // siguiente stream reutiliza el mismo formato sin que las aplicaciones
+        // tengan que reabrir la cámara.
+        debug!("cámara virtual en espera");
         Ok(())
     }
 }
