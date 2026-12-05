@@ -619,6 +619,23 @@ async fn handle_connection(
     // error de escritura) salga del bloque y SIEMPRE pase por la limpieza de
     // abajo. Antes salía de la función con `busy = true`, y el teléfono recibía
     // «ya hay un teléfono conectado» al intentar reconectar.
+    // Lectura en una tarea propia: `read_message` usa `read_exact` y NO es
+    // cancel-safe. Dentro de `select!`, si otra rama ganaba a mitad de un
+    // mensaje, se perdían bytes y el stream quedaba desincronizado. Con un canal
+    // (`recv` sí es cancel-safe) la tarea siempre termina cada mensaje. El canal
+    // es pequeño para que la presión llegue al teléfono vía TCP.
+    let (msg_tx, mut msg_rx) = mpsc::channel::<Result<Message, ProtocolError>>(32);
+    let reader_task = tokio::spawn(async move {
+        let mut buf = buf;
+        loop {
+            let msg = read_message(&mut reader, &mut buf).await;
+            let failed = msg.is_err();
+            if msg_tx.send(msg).await.is_err() || failed {
+                break;
+            }
+        }
+    });
+
     let result: Result<()> = async {
     loop {
         if last_activity.elapsed() > IDLE_TIMEOUT {
@@ -628,13 +645,15 @@ async fn handle_connection(
         }
 
         tokio::select! {
-            msg = read_message(&mut reader, &mut buf) => {
+            msg = msg_rx.recv() => {
                 let msg = match msg {
-                    Ok(m) => m,
-                    Err(ProtocolError::TruncatedHeader(_)) | Err(ProtocolError::Io(_)) => {
+                    Some(Ok(m)) => m,
+                    // La tarea lectora terminó sin error pendiente: socket cerrado.
+                    None => break Ok(()),
+                    Some(Err(ProtocolError::TruncatedHeader(_))) | Some(Err(ProtocolError::Io(_))) => {
                         break Ok(());
                     }
-                    Err(err) => {
+                    Some(Err(err)) => {
                         warn!("error de protocolo desde {peer}: {err}");
                         send_bye(&mut writer, err.bye_reason(), "error de protocolo", outgoing_seq).await;
                         break Ok(());
@@ -989,6 +1008,8 @@ async fn handle_connection(
     }
     }
     .await;
+
+    reader_task.abort();
 
     // 5. Cierre y liberación de sesión (también tras un error de red).
     queue.stop();
