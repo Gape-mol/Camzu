@@ -585,8 +585,9 @@ mod tests {
         assert_eq!(dst.planes[1].len(), 8);
         assert!(
             dst.planes[1]
-                .chunks_exact(2)
-                .all(|pair| pair[0] == 120 && pair[1] == 60),
+                .iter()
+                .enumerate()
+                .all(|(i, v)| *v == if i % 2 == 0 { 120 } else { 60 }),
             "UV inesperado: {:?}",
             dst.planes[1]
         );

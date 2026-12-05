@@ -361,6 +361,11 @@ mod tests {
             strides: [4, 4, 0],
         };
         copy_i420_to_nv12(&mut dst, &src).expect("conversión I420");
-        assert!(dst.planes[1].chunks_exact(2).all(|pair| pair == [10, 20]));
+        assert!(
+            dst.planes[1]
+                .iter()
+                .enumerate()
+                .all(|(i, v)| *v == if i % 2 == 0 { 10 } else { 20 })
+        );
     }
 }
