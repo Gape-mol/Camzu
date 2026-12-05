@@ -1,6 +1,6 @@
 # Camzu
 
-Aplicación que usa la cámara y el micrófono de un teléfono Android como webcam y micrófono del computador (Windows y Linux). Proyecto de portafolio.
+Aplicación que usa la cámara y el micrófono de un teléfono Android como webcam y micrófono del computador (Windows y Linux).
 
 ## Arquitectura
 
