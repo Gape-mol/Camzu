@@ -557,7 +557,7 @@ component StepText inherits Text {
 export component App inherits Window {
     no-frame: true;
     title: "Camzu";
-    icon: @image-url("../assets/icons/camzu-256.png");
+    icon: Palette.theme == 1 ? (Palette.mascot == 1 ? @image-url("../assets/icons/camzu_teto_plata.png") : Palette.mascot == 2 ? @image-url("../assets/icons/camzu_teto_cafe.png") : @image-url("../assets/icons/camzu_teto_crema.png")) : Palette.theme == 2 ? (Palette.mascot == 1 ? @image-url("../assets/icons/camzu_kagamine_plata.png") : Palette.mascot == 2 ? @image-url("../assets/icons/camzu_kagamine_cafe.png") : @image-url("../assets/icons/camzu_kagamine_crema.png")) : (Palette.mascot == 1 ? @image-url("../assets/icons/camzu_teal_plata.png") : Palette.mascot == 2 ? @image-url("../assets/icons/camzu_teal_cafe.png") : @image-url("../assets/icons/camzu_teal_crema.png"));
     preferred-width: 1000px;
     preferred-height: 640px;
     min-width: 760px;
