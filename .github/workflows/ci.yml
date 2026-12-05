@@ -24,6 +24,9 @@ jobs:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    # El soporte de Linux aún no está desarrollado: se compila para detectar
+    # roturas de portabilidad, pero un fallo ahí no marca el CI como rojo.
+    continue-on-error: ${{ matrix.os == 'ubuntu-latest' }}
     strategy:
       # No cancelar Windows si Linux falla: interesa ver el resultado de ambos.
       fail-fast: false
@@ -51,7 +54,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config clang libclang-dev \
+          sudo apt-get install -y pkg-config clang libclang-dev libfontconfig1-dev \
             libavcodec-dev libavformat-dev libavutil-dev libavdevice-dev \
             libavfilter-dev libswscale-dev libswresample-dev
 
