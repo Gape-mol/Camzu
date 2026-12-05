@@ -708,7 +708,6 @@ name = "camzu-vcam-source"
 version = "0.1.0"
 dependencies = [
  "camzu-vcam-ipc",
- "tracing",
  "windows",
  "windows-core",
 ]
