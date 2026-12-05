@@ -79,7 +79,7 @@ Diseño detallado y decisión de arquitectura en `docs/PLAN-VCAM-WINDOWS.md`.
 - [ ] Linux: nodo virtual de PipeWire (`@vcam`)
 - [ ] Windows: salida hacia VB-Cable (`@vcam`)
 
-## Hito 6: Pulido de portafolio
+## Hito 6: Pulido final
 - [ ] Bandeja del sistema y arranque minimizado (`@ui`)
 - [x] Panel de métricas: latencia, bitrate, fps (`@ui`)
   - La preview se actualiza solo cuando hay frame y la latencia se calcula con `Ping`/`Pong` + PTS.

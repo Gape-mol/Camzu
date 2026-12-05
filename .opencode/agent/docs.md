@@ -1,5 +1,5 @@
 ---
-description: Escribe README, diagramas de arquitectura y documentación técnica pensada para un portafolio.
+description: Escribe README, diagramas de arquitectura y documentación técnica del repositorio.
 mode: subagent
 temperature: 0.4
 tools:

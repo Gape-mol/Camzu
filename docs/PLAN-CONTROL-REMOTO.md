@@ -237,7 +237,7 @@ Alcance (tres features pedidas):
 
 Criterios para cada parte: `cargo fmt && cargo clippy --workspace --all-targets -- -D warnings
 && cargo test --workspace`, `./gradlew assembleDebug`, prueba manual con el flujo real, y
-`docs/PROTOCOL.md` + `docs/CAMBIOS_ANDROID.md` / `docs/CAMBIOS_DESKTOP.md` actualizados.
+`docs/PROTOCOL.md` y los README actualizados.
 Al terminar cada parte, marcar su casilla en `docs/PLAN.md`.
 
 ## Decisiones confirmadas
