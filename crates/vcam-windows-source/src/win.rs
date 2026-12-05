@@ -142,9 +142,18 @@ fn add_viewer() {
 }
 
 fn remove_viewer() {
-    let _ = VIEWERS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-        Some(count.saturating_sub(1))
-    });
+    // Bucle CAS en lugar de `fetch_update`/`try_update`: el primero está
+    // deprecado en las versiones nuevas de Rust y el segundo no existe en las
+    // antiguas, y el canal es `stable`.
+    let mut current = VIEWERS.load(Ordering::Acquire);
+    while let Err(actual) = VIEWERS.compare_exchange_weak(
+        current,
+        current.saturating_sub(1),
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        current = actual;
+    }
     publish_viewers(VIEWERS.load(Ordering::Acquire));
 }
 
