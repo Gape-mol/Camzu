@@ -31,7 +31,11 @@ object StreamState {
     val bitrate: State<Int> get() = _bitrate
     val camera: State<String> get() = _camera
 
+    /** Invalida el `postDelayed` de un `onStop` anterior si arranca otro stream antes. */
+    private var generation = 0
+
     fun onStart() {
+        generation++
         _streaming.value = true
         _disconnectedByPeer.value = false
         _remoteControlled.value = false
@@ -52,8 +56,13 @@ object StreamState {
         // El servicio libera la cámara en el hilo principal justo después de
         // avisar. Si la UI enlaza la vista previa local en el mismo instante,
         // CameraX intenta abrir una cámara que aún está ocupada y sale negra.
+        val stoppedGeneration = ++generation
         Handler(Looper.getMainLooper()).postDelayed(
-            { _streaming.value = false },
+            {
+                // Sin esta comprobación, una reconexión rápida (menos de 500 ms)
+                // quedaba marcada como «no transmitiendo» aunque estuviera activa.
+                if (generation == stoppedGeneration) _streaming.value = false
+            },
             500,
         )
     }
