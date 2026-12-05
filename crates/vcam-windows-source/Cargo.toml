@@ -9,7 +9,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 camzu-vcam-ipc = { version = "0.1.0", path = "../vcam-ipc" }
-tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
